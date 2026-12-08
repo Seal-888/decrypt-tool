@@ -100,6 +100,58 @@ python cli/decrypt.py password --kdf scrypt --salt de0be67f... -a aes -m gcm -i 
 
 솔트는 비밀이 아닙니다. 복호화에 필요한 비밀은 비밀번호 하나이고, 솔트·IV·반복 횟수는 공개값입니다.
 
+### IV·태그가 암호문에 붙어 있을 때
+
+Java·Node 코드는 IV를 암호문 앞에 붙여 base64 하나로 넘기는 경우가 많습니다. 직접 잘라 넣지 않고 `--iv-prefix`를 씁니다.
+
+```powershell
+python cli/decrypt.py sym -a aes -m cbc --iv-prefix auto -d @cipher.b64
+```
+
+| 형식 | 옵션 |
+|---|---|
+| IV‖암호문 | `--iv-prefix auto` (CBC·CTR 16, GCM 12, ChaCha20 12) 또는 `--iv-prefix 16` |
+| nonce‖암호문‖태그 (GCM 일반형) | `-m gcm --iv-prefix 12` |
+| nonce‖태그‖암호문 | `-m gcm --iv-prefix 12 --tag-pos after-iv` |
+| 솔트‖IV‖암호문 (비밀번호 방식) | `password --salt-prefix 16 --iv-prefix 16 --kdf pbkdf2` |
+
+### 설정 자동 탐색 (auto)
+
+키는 있는데 알고리즘·모드·IV 위치·인코딩을 모를 때 씁니다. 조합을 시도해 읽을 수 있는 결과를 점수순으로 보여주고, 같은 결과를 얻는 명령도 함께 출력합니다.
+
+```powershell
+python cli/decrypt.py auto -d @cipher.b64
+```
+
+```text
+#1  점수 100  (인증 태그 검증 성공 (확실))
+    AES-128 GCM · IV: 암호문 앞 12바이트 · 태그: 끝 · 키: hex · 암호문: hex
+    미리보기: {"user":"kim","role":"admin"}
+    명령: decrypt.py sym -a aes -m gcm --key-enc hex --data-enc hex --iv-prefix 12
+```
+
+- 키 방식: 알고리즘 13종 × 모드 × IV(입력값, 암호문 앞부분, 0으로 채운 값, 키와 같은 값) × 키 인코딩(hex·base64·utf8) × 암호문 인코딩(hex·base64)
+- 비밀번호 방식(`-P`): EVP_BytesToKey(MD5·SHA-1·SHA-256), PBKDF2(SHA-1·SHA-256·SHA-512 × 1000·10000회) × 알고리즘·키 길이·모드. 다른 반복 횟수는 `--iter`로 추가
+- 점수 100은 GCM·CCM·Poly1305 태그나 Key Wrap 무결성 검사를 통과한 확실한 결과입니다. 그 외(최대 99)는 평문이 텍스트·UTF-8로 읽히는 비율, PKCS#7 패딩, 파일 서명(gzip·zip·pdf·png·jpeg)으로 매긴 추정입니다.
+- 키를 문자열 해시로 만드는 방식(예: `SHA-256("비밀번호")`를 키로 사용)은 아직 탐색하지 않습니다.
+
+### 여러 건 일괄 처리
+
+한 줄에 암호문 하나씩 들어 있는 파일은 `--lines`로 처리합니다. 결과도 한 줄씩 나오고, 실패한 줄은 `#ERROR`로 표시합니다(종료 코드 2).
+
+```powershell
+python cli/decrypt.py sym -a aes -m cbc --iv-prefix auto --lines -d @cipher_list.txt -o plain_list.txt
+```
+
+CSV의 특정 열만 복호화해 그 자리에 평문을 넣을 수도 있습니다. IV가 다른 열에 있으면 `--iv-column`을 씁니다.
+
+```powershell
+python cli/decrypt.py sym -a aria -m cbc --csv-column 3 --iv-column 2 --header -d @export.csv -o decrypted.csv
+```
+
+- 키·비밀번호는 한 번만 입력받고 모든 줄에 씁니다.
+- 텍스트 결과의 줄바꿈은 `\n`으로, UTF-8이 아닌 결과는 `hex:` 접두어를 붙여 출력합니다. `--out-format hex`로 모두 hex로 받을 수 있습니다.
+
 ### 입력 규칙
 
 | 형태 | 의미 |
@@ -112,7 +164,10 @@ python cli/decrypt.py password --kdf scrypt --salt de0be67f... -a aes -m gcm -i 
 
 ## HTML
 
-`web/decrypt.html`을 브라우저로 열면 됩니다. 탭에서 대칭키 / RSA 개인키 / 하이브리드를 고릅니다.
+`web/decrypt.html`을 브라우저로 열면 됩니다. 탭에서 대칭키 / RSA 개인키 / 하이브리드 / 비밀번호 / 자동 탐색을 고릅니다.
+
+- 자동 탐색 탭은 CLI `auto`와 같은 규칙으로 후보를 찾고, "이 설정으로 복호화"를 누르면 해당 탭으로 설정을 옮겨 바로 복호화합니다.
+- "IV가 암호문 앞에 붙어 있음", "여러 건 일괄 처리(한 줄에 하나)"를 체크해 CLI의 `--iv-prefix`, `--lines`와 같은 처리를 할 수 있습니다.
 
 - 엔진(`web/decrypt-core.js`)은 순수 JavaScript로 구현했고, 외부 라이브러리를 쓰지 않습니다.
 - CSP(`connect-src 'none'`)로 외부 연결을 막아 두었습니다. 입력한 키와 데이터는 페이지 밖으로 나가지 않습니다.
@@ -134,6 +189,7 @@ CLI와 HTML 엔진이 같은 벡터를 모두 복호화하는지 확인합니다
 - Node.js 내장 crypto(OpenSSL): AES, ARIA, Camellia, SM4, 3DES, GCM, CCM, KW, ChaCha20 계열, RSA
 - Python `cryptography` 네이티브 API: SEED, Blowfish, IDEA, DES, RC4
 - 실제 `openssl enc` 결과(`tests/fixtures/openssl_enc.json`, OpenSSL 3.5로 생성): 비밀번호 방식 26건. 복호화 결과뿐 아니라 유도된 키·IV까지 OpenSSL 출력과 비교합니다. 다시 만들려면 `python tests/gen_openssl_fixtures.py`
+- 자동 탐색·IV 위치(`tests/gen_auto_cases.py`): 알려진 설정으로 암호화한 19건에서 기대한 설정이 1순위인지, JS 엔진이 Python과 같은 순위·점수를 내는지 비교합니다.
 - 공개 표준 벡터: RFC 7914(scrypt), FIPS 197, RFC 5794(ARIA), RFC 4269(SEED), RFC 3713(Camellia), SM4 표준, XChaCha20 초안
 
 ```powershell

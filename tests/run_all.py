@@ -14,6 +14,7 @@ env = dict(os.environ, PYTHONIOENCODING="utf-8")
 steps = [
     ["node", "tests/gen_vectors_node.mjs"],
     [sys.executable, "tests/gen_vectors_py.py"],
+    [sys.executable, "tests/gen_auto_cases.py"],
     [sys.executable, "tests/test_cli.py"],
     ["node", "tests/test_web.mjs"],
     [sys.executable, "web/build.py"],

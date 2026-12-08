@@ -86,6 +86,36 @@ for (const [name, fn] of [
 total++;
 try { await C.loadPrivateKey(nv.keys.encPkcs8, "wrong"); fails.push("wrong passphrase: 통과함"); } catch (e) { /* ok */ }
 
+// IV·태그 위치 (splitLayout)
+const av = JSON.parse(readFileSync(join(here, "vectors_auto.json"), "utf8"));
+for (const c of av.layout) {
+  tryRun("layout " + c.name, () => {
+    const ivLen = c.ivPrefix === "auto" ? C.naturalIvLen(c.alg, c.mode) : Number(c.ivPrefix);
+    const tagLen = c.tagPos === "after-iv" ? 16 : 0;
+    const s = C.splitLayout(C.fromHex(c.data), { ivLen, tagLen, tagPos: c.tagPos });
+    const got = C.symDecrypt(c.alg, C.fromHex(c.key), s.iv, s.body, { mode: c.mode, tag: s.tag, aad: c.aad ? C.utf8(c.aad) : null });
+    check("layout " + c.name, got, C.fromHex(c.plain));
+  });
+}
+
+// 자동 탐색: 기대한 1순위 + Python과 같은 순위·점수
+for (const c of av.auto) {
+  try {
+    const datas = C.variants(c.data.trim(), "auto", ["hex", "base64"], "data");
+    const opts = c.kind === "key"
+      ? { keys: C.variants(c.key, c.keyEnc, ["hex", "base64", "utf8"], "key"), iv: c.iv ? C.fromHex(c.iv) : null }
+      : { password: C.utf8(c.password) };
+    const { found, tried } = await C.autoSearch(datas, opts);
+    total++;
+    const top = found[0];
+    const bad = top ? Object.entries(c.expect).filter(([k, v]) => top[k] !== v) : [["후보 없음", ""]];
+    if (bad.length || C.toHex(top.plain) !== c.plain) fails.push(`auto ${c.name}: ${JSON.stringify(bad)}`);
+    total++;
+    const sig = found.slice(0, 5).map((r) => [r.alg, r.mode, r.ivSrc, r.kind === "key" ? r.ivLen : null, r.kind === "key" ? r.tagPos : null, r.score, C.toHex(r.plain)]);
+    if (tried !== c.py.tried || JSON.stringify(sig) !== JSON.stringify(c.py.top)) fails.push(`auto parity ${c.name}: JS tried=${tried} ${JSON.stringify(sig.map((s) => s.slice(0, 6)))} / PY tried=${c.py.tried} ${JSON.stringify(c.py.top.map((s) => s.slice(0, 6)))}`);
+  } catch (e) { total++; fails.push(`auto ${c.name}: ${e.message}`); }
+}
+
 console.log(`${total - fails.length}/${total} 통과`);
 for (const f of fails) console.log("  FAIL", f);
 process.exit(fails.length ? 1 : 0);

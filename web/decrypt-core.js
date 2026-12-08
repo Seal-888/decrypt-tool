@@ -1255,7 +1255,7 @@
     if (salt) {
       if (opts.salt && opts.salt.length && !ctEq(opts.salt, salt)) fail(`입력한 솔트(${toHex(opts.salt)})와 암호문 헤더의 솔트(${toHex(salt)})가 다릅니다.`);
       saltSource = "Salted__ 헤더";
-    } else if (opts.salt && opts.salt.length) { salt = opts.salt; saltSource = "직접 입력"; }
+    } else if (opts.salt && opts.salt.length) { salt = opts.salt; saltSource = opts.saltSource || "직접 입력"; }
     else { salt = u8(0); saltSource = "없음 (openssl -nosalt)"; }
     const keyLen = opts.keyLen || DEFAULT_KEY_LEN[alg];
     const givenIv = opts.iv && opts.iv.length ? opts.iv : null;
@@ -1276,11 +1276,224 @@
     }
   }
 
+  // ============================================================ 데이터 배치 (IV·태그가 암호문에 붙어 있는 경우)
+  const TAG_POSITIONS = ["end", "after-iv"];
+  const isAead = (alg, mode) => alg === "chacha20-poly1305" || alg === "xchacha20-poly1305" || (alg in BLOCK_CIPHERS && (mode === "gcm" || mode === "ccm"));
+  /** 암호문 앞에 붙은 IV의 기본 길이 (iv-prefix auto) */
+  const naturalIvLen = (alg, mode) => (alg === "chacha20" ? 12 : derivedIvLen(alg, mode));
+  /** data = [솔트][IV][태그(after-iv)] 본문 [태그(end)] → { salt, iv, tag, body }. tagLen=0이면 tag는 null */
+  function splitLayout(data, { saltLen = 0, ivLen = 0, tagLen = 0, tagPos = "end" } = {}) {
+    const need = saltLen + ivLen + tagLen;
+    if (data.length < need) fail(`암호문(${data.length}바이트)이 앞뒤에서 떼어낼 길이(솔트 ${saltLen} + IV ${ivLen} + 태그 ${tagLen})보다 짧습니다.`);
+    const salt = data.slice(0, saltLen), iv = data.slice(saltLen, saltLen + ivLen);
+    let rest = data.subarray(saltLen + ivLen), tag = null;
+    if (tagLen) {
+      if (tagPos === "after-iv") { tag = rest.slice(0, tagLen); rest = rest.subarray(tagLen); }
+      else { tag = rest.slice(rest.length - tagLen); rest = rest.subarray(0, rest.length - tagLen); }
+    }
+    return { salt, iv, tag, body: rest };
+  }
+
+  // ============================================================ 설정 자동 탐색 (CLI auto와 같은 규칙)
+  const AUTO_HEAD = 1024, AUTO_AEAD_MAX = 1 << 20, AUTO_MIN_SCORE = 60;
+  const MAGIC = [[[0x1f, 0x8b], "gzip"], [[0x50, 0x4b, 3, 4], "zip"], [[0x25, 0x50, 0x44, 0x46], "pdf"], [[0x89, 0x50, 0x4e, 0x47], "png"], [[0xff, 0xd8, 0xff], "jpeg"]];
+  const AUTO_KDFS = [["evp", "md5", 1], ["evp", "sha256", 1], ["evp", "sha1", 1], ["pbkdf2", "sha256", 10000],
+    ["pbkdf2", "sha1", 10000], ["pbkdf2", "sha512", 10000], ["pbkdf2", "sha256", 1000], ["pbkdf2", "sha1", 1000]];
+  const AUTO_PW_KEYS = [["aes", 32], ["aes", 16], ["aes", 24], ["aria", 32], ["aria", 16], ["aria", 24], ["camellia", 32],
+    ["camellia", 16], ["camellia", 24], ["seed", 16], ["sm4", 16], ["3des", 24], ["des", 8],
+    ["blowfish", 16], ["idea", 16], ["chacha20", 32], ["chacha20-poly1305", 32], ["rc4", 16]];
+
+  /** 출력 가능한 ASCII·올바른 UTF-8 다바이트 문자가 차지하는 비율 (0~1) */
+  function textScore(p) {
+    if (!p.length) return 0;
+    let i = 0, good = 0;
+    const n = p.length;
+    while (i < n) {
+      const c = p[i];
+      if (c === 9 || c === 10 || c === 13 || (c >= 32 && c < 127)) { good++; i++; continue; }
+      const k = c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
+      let ok = k && i + k <= n;
+      for (let j = i + 1; ok && j < i + k; j++) if (p[j] < 0x80 || p[j] > 0xbf) ok = false;
+      if (ok) { good += k; i += k; } else i++;
+    }
+    return good / n;
+  }
+  function pkcs7Ok(p, bs) {
+    if (!p.length) return false;
+    const n = p[p.length - 1];
+    if (n < 1 || n > bs || n > p.length) return false;
+    for (let i = p.length - n; i < p.length; i++) if (p[i] !== n) return false;
+    return true;
+  }
+  function scorePlain(p, { verified = false, padOk = false } = {}) {
+    const m = MAGIC.find(([sig]) => sig.every((x, i) => p[i] === x));
+    const magic = m ? m[1] : null;
+    if (verified) return { score: 100, magic };
+    let s = Math.round(textScore(p) * 80);
+    if (magic) s = Math.max(s, 85);
+    if (padOk) s += 15;
+    return { score: Math.min(s, 99), magic };
+  }
+  function autoEval(alg, key, iv, body, mode, tag, aad) {
+    try {
+      if (isAead(alg, mode) || mode === "kw") {
+        if (body.length > AUTO_AEAD_MAX) return null;
+        const p = symDecrypt(alg, key, iv, body, { mode, tag, aad, tagLen: 16 });
+        return { ...scorePlain(p, { verified: true }), verified: true, padding: null, plain: p, text: textScore(p) };
+      }
+      if (alg in BLOCK_CIPHERS && (mode === "ecb" || mode === "cbc")) {
+        const bs = BLOCK_CIPHERS[alg].bs;
+        if (!body.length || body.length % bs) return null;
+        const headN = Math.min(body.length, AUTO_HEAD - (AUTO_HEAD % bs));
+        let head = symDecrypt(alg, key, iv, body.subarray(0, headN), { mode, padding: "none" });
+        const tail = headN === body.length ? head.subarray(head.length - bs)
+          : symDecrypt(alg, key, body.subarray(body.length - 2 * bs, body.length - bs), body.subarray(body.length - bs), { mode, padding: "none" });
+        const padOk = pkcs7Ok(tail, bs);
+        if (padOk && headN === body.length) head = head.subarray(0, head.length - tail[tail.length - 1]);
+        return { ...scorePlain(head, { padOk }), verified: false, padding: padOk ? "pkcs7" : "none", plain: head, text: textScore(head) };
+      }
+      const p = symDecrypt(alg, key, iv, body.subarray(0, AUTO_HEAD), { mode });
+      return { ...scorePlain(p), verified: false, padding: null, plain: p, text: textScore(p) };
+    } catch (e) {
+      if (e instanceof DecryptError) return null;
+      throw e;
+    }
+  }
+  function autoIvLens(alg, mode) {
+    if (alg in STREAM_CIPHERS) return { chacha20: [12, 8, 16], "chacha20-poly1305": [12], "xchacha20-poly1305": [24], rc4: [0] }[alg];
+    if (mode === "ecb" || mode === "kw") return [0];
+    if (mode === "gcm") return [12, 16];
+    if (mode === "ccm") return [12];
+    return [BLOCK_CIPHERS[alg].bs];
+  }
+  function autoKeyPlans(key, givenIv, algs) {
+    const plans = [];
+    for (const alg of algs) {
+      let modes;
+      if (alg in BLOCK_CIPHERS) {
+        const c = BLOCK_CIPHERS[alg];
+        if (!c.keys.includes(key.length)) continue;
+        modes = ["cbc", "ecb", "ctr", "cfb", "ofb", "cfb8", ...(c.bs === 16 ? ["gcm", "ccm", "kw"] : [])];
+      } else if (alg === "rc4") {
+        if (key.length < 1 || key.length > 256) continue;
+        modes = [null];
+      } else {
+        if (key.length !== 32) continue;
+        modes = [null];
+      }
+      for (const mode of modes) {
+        const lens = autoIvLens(alg, mode);
+        if (lens.length === 1 && lens[0] === 0) { plans.push([alg, mode, "none", 0, "end"]); continue; }
+        if (givenIv) plans.push([alg, mode, "given", givenIv.length, "end"]);
+        for (const n of lens) {
+          for (const pos of isAead(alg, mode || "") ? TAG_POSITIONS : ["end"]) plans.push([alg, mode, "prefix", n, pos]);
+          plans.push([alg, mode, "zero", n, "end"]);
+          if (key.length === n) plans.push([alg, mode, "key", n, "end"]);
+        }
+      }
+    }
+    return plans;
+  }
+  /**
+   * 설정을 모를 때 조합을 시도해 그럴듯한 결과를 점수순으로 반환.
+   * datas: [[인코딩 라벨, Uint8Array]], opts: { keys: [[라벨, Uint8Array]] 또는 password: Uint8Array, iv, aad, salt, algs, extraIter }
+   * 반환: { found, tried }
+   */
+  async function autoSearch(datas, opts = {}) {
+    const algs = opts.algs && opts.algs.length ? opts.algs : [...Object.keys(BLOCK_CIPHERS), ...Object.keys(STREAM_CIPHERS)];
+    const iv = opts.iv && opts.iv.length ? opts.iv : null, aad = opts.aad || u8(0);
+    const found = [];
+    let tried = 0;
+    for (const [dLabel, data] of datas) {
+      if (opts.keys) {
+        for (const [kLabel, key] of opts.keys) {
+          for (const [alg, mode, src, n, pos] of autoKeyPlans(key, iv, algs)) {
+            const mode_ = mode || "cbc";
+            let theIv, tag = null, body = data;
+            if (src === "prefix") {
+              if (data.length < n + (pos === "after-iv" ? 16 : 0)) continue;
+              const s = splitLayout(data, { ivLen: n, tagLen: pos === "after-iv" ? 16 : 0, tagPos: pos });
+              if (!s.body.length) continue;
+              theIv = s.iv; tag = s.tag; body = s.body;
+            } else theIv = { none: u8(0), given: iv, zero: u8(n), key }[src];
+            tried++;
+            const r = autoEval(alg, key, theIv, body, mode_, tag, aad);
+            if (r) found.push({ ...r, kind: "key", alg, mode, ivSrc: src, ivLen: n, tagPos: pos, keyEnc: kLabel, keyLen: key.length, dataEnc: dLabel, iv: theIv, order: found.length });
+          }
+        }
+      } else {
+        const { salt: hdrSalt, body } = splitSalted(data);
+        const s = hdrSalt || opts.salt || u8(0);
+        const combos = [...AUTO_KDFS, ...(opts.extraIter ? ["sha256", "sha1", "sha512"].map((h) => ["pbkdf2", h, opts.extraIter]) : [])];
+        for (const [kdf, h, it] of combos) {
+          const material = await kdfDerive(opts.password, s, 56, kdf, h, it);
+          for (const [alg, klen] of AUTO_PW_KEYS) {
+            if (!algs.includes(alg)) continue;
+            const modes = alg in STREAM_CIPHERS ? [null] : ["cbc", "ecb", "ctr", "cfb", "ofb", "cfb8", ...(BLOCK_CIPHERS[alg].bs === 16 ? ["gcm"] : [])];
+            for (const mode of modes) {
+              const mode_ = mode || "cbc", key = material.slice(0, klen);
+              const theIv = iv || material.slice(klen, klen + derivedIvLen(alg, mode_));
+              tried++;
+              const r = autoEval(alg, key, theIv, body, mode_, null, aad);
+              if (r) found.push({ ...r, kind: "password", alg, mode, kdf, hash: h, iter: it, keyLen: klen, dataEnc: dLabel, ivSrc: iv ? "given" : "kdf",
+                key, iv: theIv, salt: s, saltSrc: hdrSalt ? "Salted__ 헤더" : opts.salt && opts.salt.length ? "직접 입력" : "없음", order: found.length });
+            }
+          }
+        }
+      }
+    }
+    const good = found.filter((r) => r.verified || r.score >= AUTO_MIN_SCORE);
+    good.sort((a, b) => b.score - a.score || a.order - b.order);
+    return { found: good, tried };
+  }
+  /** 후보 설정을 사람이 읽는 한 줄로 */
+  function autoDescribe(r) {
+    const alg = r.alg + (["aes", "aria", "camellia"].includes(r.alg) ? `-${r.keyLen * 8}` : "");
+    const parts = [alg.toUpperCase() + (r.mode ? ` ${r.mode.toUpperCase()}` : "")];
+    if (r.padding) parts.push("패딩 " + (r.padding === "pkcs7" ? "PKCS#7" : "없음"));
+    if (r.ivSrc === "prefix") {
+      parts.push(`IV: 암호문 앞 ${r.ivLen}바이트`);
+      if (isAead(r.alg, r.mode || "")) parts.push(r.tagPos === "after-iv" ? "태그: IV 바로 뒤" : "태그: 끝");
+    } else if (r.ivSrc !== "none") {
+      parts.push({ given: "IV: 입력값", zero: `IV: 0으로 채운 ${r.ivLen}바이트`, key: "IV: 키와 같은 값", kdf: "IV: KDF 유도" }[r.ivSrc]);
+    }
+    parts.push(r.kind === "key" ? `키: ${r.keyEnc}` : `KDF: ${r.kdf}/${r.hash}/${r.iter}회 · 솔트: ${r.saltSrc}`);
+    parts.push(`암호문: ${r.dataEnc}`);
+    return parts.join(" · ");
+  }
+  /** 같은 결과를 얻는 CLI 명령 (키·비밀번호·암호문 값은 넣지 않음) */
+  function autoCommand(r) {
+    const cmd = [r.kind === "key" ? "sym" : "password", "-a", r.alg];
+    if (r.mode) cmd.push("-m", r.mode);
+    if (r.padding && r.padding !== "pkcs7") cmd.push("-p", r.padding);
+    if (r.kind === "key") cmd.push("--key-enc", r.keyEnc);
+    else cmd.push("--kdf", r.kdf, "--hash", r.hash, "--iter", String(r.iter), "--key-len", String(r.keyLen));
+    if (r.dataEnc !== "binary") cmd.push("--data-enc", r.dataEnc);
+    if (r.ivSrc === "prefix") { cmd.push("--iv-prefix", String(r.ivLen)); if (r.tagPos === "after-iv") cmd.push("--tag-pos", "after-iv"); }
+    else if (r.ivSrc === "zero") cmd.push("-i", "00".repeat(r.ivLen));
+    else if (r.ivSrc === "key") cmd.push("-i", "<키와 같은 값>");
+    else if (r.ivSrc === "given") cmd.push("-i", "<입력한 IV>");
+    return "decrypt.py " + cmd.join(" ");
+  }
+  /** auto 인코딩이면 가능한 해석을 모두 [라벨, 바이트]로 */
+  function variants(raw, enc, encs, name) {
+    if (enc !== "auto") return [[enc, decode(raw, enc, name)]];
+    const out = [];
+    for (const e of encs) {
+      let v;
+      try { v = decode(raw, e, name); } catch (err) { continue; }
+      if (v.length && out.every(([, x]) => !ctEq(x, v))) out.push([e, v]);
+    }
+    if (!out.length) fail(`${name} 값을 ${encs.join("/")} 어느 것으로도 해석할 수 없습니다.`);
+    return out;
+  }
+
   return {
     DecryptError, BLOCK_CIPHERS, STREAM_CIPHERS, MODES, PADDINGS, RSA_PADDINGS: ["oaep-sha1", "oaep-sha256", "oaep-sha384", "oaep-sha512", "pkcs1v15"],
     decode, toHex, toB64, fromHex, fromB64, utf8, utf8dec,
     symDecrypt, loadPrivateKey, rsaDecrypt,
     passwordDecrypt, splitSalted, derivedIvLen, KDFS, KDF_HASHES, DEFAULT_KEY_LEN,
+    TAG_POSITIONS, isAead, naturalIvLen, splitLayout, autoSearch, autoDescribe, autoCommand, textScore, variants,
     _internal: { AES, ARIA, SEED, SM4, CAMELLIA, DES, BLOWFISH, IDEA, hchacha, poly1305, md5, sha1, sha256, sha512, hmacJs, pbkdf2, evpBytesToKey, scrypt },
   };
 });

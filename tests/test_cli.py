@@ -130,6 +130,66 @@ with tempfile.TemporaryDirectory() as td:
     if r.returncode != 0 or r.stdout.strip() != bytes.fromhex(pc["plain"]).decode():
         fails.append(f"CLI password e2e: rc={r.returncode} out={r.stdout!r} err={r.stderr!r}")
 
+    # IV·태그 위치 옵션 (--iv-prefix, --tag-pos) 종단 간
+    av = json.load(open(os.path.join(HERE, "vectors_auto.json"), encoding="utf-8"))
+    for c in av["layout"]:
+        cmd = [sys.executable, os.path.join(CLI, "decrypt.py"), "sym", "-a", c["alg"], "-m", c["mode"], "-k", c["key"],
+               "-d", c["data"], "--iv-prefix", c["ivPrefix"], "--tag-pos", c["tagPos"], "--out-format", "hex"]
+        if c["aad"]:
+            cmd += ["--aad", c["aad"]]
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+        total += 1
+        if r.returncode != 0 or r.stdout.strip() != c["plain"]:
+            fails.append(f"layout {c['name']}: rc={r.returncode} out={r.stdout!r} err={r.stderr!r}")
+
+    # 일괄 처리: --lines (실패 행은 #ERROR, 종료 코드 2), --csv-column + --iv-column
+    lc = av["layout"][2]
+    raw = bytes.fromhex(lc["data"])
+    lines = [base64.b64encode(raw).decode(), "", "!!not-base64!!", base64.b64encode(raw).decode()]
+    lp = os.path.join(td, "lines.txt")
+    open(lp, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    r = subprocess.run([sys.executable, os.path.join(CLI, "decrypt.py"), "sym", "-k", lc["key"], "--iv-prefix", "auto",
+                        "--lines", "-d", "@" + lp], capture_output=True, text=True, encoding="utf-8")
+    want = "cbc prefix\n\n#ERROR\ncbc prefix\n"
+    total += 1
+    if r.returncode != 2 or r.stdout.replace("\r\n", "\n") != want:
+        fails.append(f"batch lines: rc={r.returncode} out={r.stdout!r} err={r.stderr!r}")
+    cp = os.path.join(td, "t.csv")
+    open(cp, "w", encoding="utf-8").write(f"id;iv;enc\n1;{raw[:16].hex()};{raw[16:].hex()}\n")
+    r = subprocess.run([sys.executable, os.path.join(CLI, "decrypt.py"), "sym", "-k", lc["key"], "--csv-column", "3",
+                        "--iv-column", "2", "--delimiter", ";", "--header", "-d", "@" + cp],
+                       capture_output=True, text=True, encoding="utf-8")
+    total += 1
+    if r.returncode != 0 or r.stdout.replace("\r\n", "\n") != f"id;iv;enc\n1;{raw[:16].hex()};cbc prefix\n":
+        fails.append(f"batch csv: rc={r.returncode} out={r.stdout!r} err={r.stderr!r}")
+
+    # auto 명령 종단 간
+    c0 = av["auto"][1]
+    r = subprocess.run([sys.executable, os.path.join(CLI, "decrypt.py"), "auto", "-k", c0["key"], "-d", c0["data"]],
+                       capture_output=True, text=True, encoding="utf-8")
+    total += 1
+    if r.returncode != 0 or "--iv-prefix 12" not in r.stdout or "점수 100" not in r.stdout:
+        fails.append(f"CLI auto e2e: rc={r.returncode} out={r.stdout!r} err={r.stderr!r}")
+
+# 자동 탐색: 기대한 설정이 1순위이고 평문이 맞는지
+for c in av["auto"]:
+    total += 1
+    datas = D._variants(c["data"].strip(), "auto", ("hex", "base64"), "data")
+    if c["kind"] == "key":
+        keys = D._variants(c["key"], c["keyEnc"], ("hex", "base64", "utf8"), "key")
+        found, _ = D.auto_search(datas, keys=keys, iv=bytes.fromhex(c["iv"]) if c["iv"] else None)
+        names = dict(alg="alg", mode="mode", ivSrc="iv_src", ivLen="iv_len", tagPos="tag_pos")
+    else:
+        found, _ = D.auto_search(datas, password=c["password"].encode())
+        names = dict(alg="alg", mode="mode", kdf="kdf", hash="hash")
+    if not found:
+        fails.append(f"auto {c['name']}: 후보 없음")
+        continue
+    top = found[0]
+    bad = {k: top[names[k]] for k, v in c["expect"].items() if top[names[k]] != v}
+    if bad or top["plain"].hex() != c["plain"]:
+        fails.append(f"auto {c['name']}: 1순위 {bad or ''} plain={top['plain'][:24]!r}")
+
 print(f"{total - len(fails)}/{total} 통과")
 for f in fails:
     print("  FAIL", f)

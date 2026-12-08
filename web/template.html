@@ -58,6 +58,17 @@
   .seg button[aria-pressed="true"] { background: var(--primary); color: var(--white); }
   .note { font-size: 12.5px; color: var(--muted); border-left: 3px solid var(--accent); padding: 4px 0 4px 10px; margin: 0; }
   .hidden { display: none !important; }
+  .chk { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; color: var(--text); font-size: 13px; cursor: pointer; }
+  .inline { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 6px; font-size: 13px; }
+  .inline input[type=number] { width: 80px; padding: 5px 8px; }
+  .cand { border: 1px solid var(--tint); border-radius: var(--radius); padding: 12px 14px; margin-top: 10px; }
+  .cand.best { border-color: var(--accent); border-width: 2px; }
+  .cand-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 4px; }
+  .score { font-weight: 700; color: var(--primary); }
+  .cand .mono { font-size: 12.5px; word-break: break-all; margin-top: 4px; }
+  .cand .cmd { color: var(--muted); }
+  .cand .btn { margin-top: 8px; }
+  #auto-results:not(:empty) { margin-bottom: 12px; }
   details { font-size: 13.5px; }
   details summary { cursor: pointer; color: var(--primary); font-weight: 600; }
   table { border-collapse: collapse; width: 100%; margin-top: 10px; font-size: 13px; }
@@ -77,11 +88,37 @@
       <button role="tab" data-tab="rsa" aria-selected="false">RSA 개인키</button>
       <button role="tab" data-tab="hybrid" aria-selected="false">하이브리드 (RSA + 대칭)</button>
       <button role="tab" data-tab="password" aria-selected="false">비밀번호 (솔트)</button>
+      <button role="tab" data-tab="auto" aria-selected="false">자동 탐색</button>
     </nav>
   </div>
 </header>
 
 <main class="wrap">
+  <!-- 자동 탐색 -->
+  <section class="panel" data-show="auto">
+    <h2>설정 자동 탐색</h2>
+    <p class="note" style="margin-bottom:14px">키(또는 비밀번호)와 암호문만 있고 알고리즘·모드·IV 위치·인코딩을 모를 때, 조합을 시도해 읽을 수 있는 결과를 점수순으로 보여줍니다. 100점은 인증 태그(GCM·Poly1305 등) 검증을 통과한 확실한 결과이고, 그 외는 평문이 텍스트처럼 보이는 정도와 패딩으로 매긴 추정입니다.</p>
+    <div class="field">
+      <div class="seg" role="group" aria-label="비밀 값 종류" style="align-self:flex-start">
+        <button type="button" data-akind="key" aria-pressed="true">대칭키</button>
+        <button type="button" data-akind="password" aria-pressed="false">비밀번호</button>
+      </div>
+    </div>
+    <div class="field">
+      <label for="asec" id="asec-label">대칭키</label>
+      <div class="row">
+        <input id="asec" class="mono" type="password" spellcheck="false" autocomplete="off">
+        <button class="btn" type="button" id="asec-eye" aria-label="값 보기">보기</button>
+        <select class="enc" id="asec-enc" aria-label="키 인코딩"></select>
+      </div>
+      <div class="hint" id="asec-hint">auto는 hex · base64 · utf8 해석을 모두 시도합니다.</div>
+    </div>
+    <div class="field hidden" id="f-asalt">
+      <label for="asalt">솔트 (Salted__ 헤더가 없을 때만, 선택)</label>
+      <input id="asalt" class="mono" spellcheck="false" autocomplete="off">
+    </div>
+  </section>
+
   <!-- 비밀번호 + 솔트 -->
   <section class="panel" data-show="password">
     <h2>비밀번호와 키 유도(KDF)</h2>
@@ -100,6 +137,10 @@
         <select class="enc" id="salt-enc" aria-label="솔트 인코딩"></select>
       </div>
       <div class="hint" id="salt-hint"></div>
+      <div class="inline">
+        <label class="chk"><input type="checkbox" id="saltpre"> 솔트가 암호문 앞에 붙어 있음 (솔트‖IV‖암호문)</label>
+        <input id="saltprefix" type="number" min="1" max="64" value="16" aria-label="솔트 길이"> 바이트
+      </div>
     </div>
     <div class="grid">
       <div class="field">
@@ -209,13 +250,17 @@
       </div>
       <div class="hint" id="key-hint"></div>
     </div>
-    <div class="field" data-show="sym hybrid password" id="f-iv">
+    <div class="field" data-show="sym hybrid password auto" id="f-iv">
       <label for="iv" id="iv-label">IV</label>
       <div class="row">
         <input id="iv" class="mono" spellcheck="false" autocomplete="off">
         <select class="enc" id="iv-enc" aria-label="IV 인코딩"></select>
       </div>
       <div class="hint" id="iv-hint"></div>
+      <div class="inline" data-show="sym hybrid password">
+        <label class="chk"><input type="checkbox" id="ivpre"> IV가 암호문 앞에 붙어 있음</label>
+        <input id="ivprefix" type="number" min="1" max="64" value="16" aria-label="IV 길이"> 바이트
+      </div>
     </div>
     <div class="field">
       <label for="data">암호문</label>
@@ -227,6 +272,9 @@
         </div>
       </div>
       <div class="hint" id="data-hint"></div>
+      <div class="inline" data-show="sym hybrid password rsa">
+        <label class="chk"><input type="checkbox" id="batch"> 여러 건 일괄 처리 (한 줄에 암호문 하나)</label>
+      </div>
     </div>
     <div data-show="sym hybrid password" id="f-aead">
       <div class="field" id="f-tag">
@@ -237,8 +285,15 @@
         </div>
         <div class="hint" id="tag-hint"></div>
       </div>
+      <div class="field" id="f-tagpos">
+        <label for="tagpos">붙어 있는 태그 위치</label>
+        <select id="tagpos">
+          <option value="end">암호문 끝 (IV‖암호문‖태그)</option>
+          <option value="after-iv">IV 바로 뒤 (IV‖태그‖암호문)</option>
+        </select>
+      </div>
       <div class="field" id="f-taglen">
-        <label for="taglen">끝에 붙은 태그 길이</label>
+        <label for="taglen">붙어 있는 태그 길이</label>
         <select id="taglen">
           <option>16</option><option>15</option><option>14</option><option>13</option><option>12</option><option>10</option><option>8</option><option>6</option><option>4</option>
         </select>
@@ -276,6 +331,7 @@
         <button class="btn" type="button" id="download">파일로 저장</button>
       </div>
     </div>
+    <div id="auto-results" data-show="auto"></div>
     <textarea id="out" class="mono" readonly rows="7" spellcheck="false"></textarea>
     <div class="hint" id="out-hint"></div>
     <div class="field hidden" id="f-reckey" style="margin-top:10px">
@@ -295,6 +351,9 @@
         <tr><td>패딩</td><td>PKCS#7(=PKCS#5), 없음, Zero, ANSI X9.23, ISO/IEC 7816-4, ISO 10126</td></tr>
         <tr><td>RSA</td><td>OAEP(SHA-1/256/384/512), PKCS#1 v1.5. 키: PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2: PBKDF2 + AES/3DES-CBC)</td></tr>
         <tr><td>비밀번호</td><td>OpenSSL enc · CryptoJS의 Salted__ 형식 자동 인식. KDF: EVP_BytesToKey(MD5/SHA), PBKDF2(SHA-1/256/384/512), scrypt. IV를 비우면 KDF 출력에서 유도</td></tr>
+        <tr><td>IV·태그 위치</td><td>IV가 암호문 앞에 붙은 형식(IV‖암호문), AEAD 태그가 끝 또는 IV 바로 뒤에 붙은 형식, 솔트‖IV‖암호문 형식</td></tr>
+        <tr><td>일괄 처리</td><td>한 줄에 암호문 하나씩 넣으면 줄마다 복호화합니다. 실패한 줄은 #ERROR로 표시합니다. CSV 열 처리는 CLI(--csv-column)에서 지원합니다.</td></tr>
+        <tr><td>자동 탐색</td><td>알고리즘 13종 × 모드 × IV 위치(입력값·암호문 앞·0·키와 같은 값) × 키/암호문 인코딩, 비밀번호는 EVP_BytesToKey·PBKDF2 대표 조합을 시도합니다.</td></tr>
         <tr><td>인코딩</td><td>auto는 hex로 읽을 수 있으면 hex, 아니면 base64(base64url 포함)로 처리합니다. 문자열 키는 utf8을 고르세요.</td></tr>
       </table>
     </details>
@@ -336,6 +395,7 @@
     for (const b of document.querySelectorAll("nav button")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
     for (const el of document.querySelectorAll("[data-show]")) el.classList.toggle("hidden", !el.dataset.show.split(" ").includes(tab));
     $("input-title").textContent = tab === "rsa" ? "RSA 암호문" : "입력값";
+    $("run").textContent = tab === "auto" ? "자동 탐색" : "복호화";
     $("f-reckey").classList.toggle("hidden", !["hybrid", "password"].includes(tab) || !$("reckey").value || state.reckeyTab !== tab);
     refresh();
   }
@@ -345,18 +405,22 @@
   const isStream = (a) => a in C.STREAM_CIPHERS;
   function refresh() {
     const alg = algSel.value, mode = $("mode").value, stream = isStream(alg);
-    const symVisible = state.tab !== "rsa";
+    const symVisible = state.tab !== "rsa" && state.tab !== "auto";
     const block = C.BLOCK_CIPHERS[alg];
     $("f-mode").classList.toggle("hidden", stream);
     $("f-pad").classList.toggle("hidden", stream || !["ecb", "cbc"].includes(mode));
     const aead = stream ? alg.endsWith("poly1305") : ["gcm", "ccm"].includes(mode);
     $("f-aead").classList.toggle("hidden", !symVisible || !aead);
     $("f-taglen").classList.toggle("hidden", stream);
+    $("f-tagpos").classList.toggle("hidden", !$("ivpre").checked);
     $("f-counter").classList.toggle("hidden", !symVisible || alg !== "chacha20");
     const noIv = alg === "rc4" || (!stream && mode === "ecb");
-    $("f-iv").classList.toggle("hidden", !symVisible || noIv);
-    $("iv-label").textContent = ((stream || ["gcm", "ccm"].includes(mode)) ? "Nonce (IV)" : mode === "kw" ? "IV (비우면 A6A6A6A6A6A6A6A6)" : "IV")
+    $("f-iv").classList.toggle("hidden", state.tab === "rsa" || (state.tab !== "auto" && noIv));
+    $("iv-label").textContent = state.tab === "auto" ? "IV (알면 입력 · 모르면 비워 두면 암호문 앞부분, 0, 키와 같은 값을 시도)"
+      : ((stream || ["gcm", "ccm"].includes(mode)) ? "Nonce (IV)" : mode === "kw" ? "IV (비우면 A6A6A6A6A6A6A6A6)" : "IV")
       + (state.tab === "password" && mode !== "kw" ? " · 비우면 KDF에서 유도" : "");
+    if (!state.ivLenTouched) { const n = C.naturalIvLen(alg, mode); if (n) $("ivprefix").value = n; }
+    $("iv").disabled = symVisible && $("ivpre").checked;
     refreshKdf();
 
     let note = "";
@@ -408,6 +472,26 @@
     refreshKdf();
   });
   algSel.addEventListener("change", refresh);
+  $("ivpre").addEventListener("change", refresh);
+  $("ivprefix").addEventListener("input", () => { state.ivLenTouched = true; });
+  // ---------- 자동 탐색: 키 / 비밀번호 전환
+  state.akind = "key";
+  for (const b of document.querySelectorAll("[data-akind]")) {
+    b.addEventListener("click", () => {
+      state.akind = b.dataset.akind;
+      for (const x of document.querySelectorAll("[data-akind]")) x.setAttribute("aria-pressed", String(x === b));
+      const pw = state.akind === "password";
+      $("asec-label").textContent = pw ? "비밀번호" : "대칭키";
+      $("asec-enc").value = pw ? "utf8" : "auto";
+      $("asec-hint").textContent = pw ? "EVP_BytesToKey(MD5·SHA-1·SHA-256)와 PBKDF2(SHA-1·SHA-256·SHA-512, 1000·10000회) 조합을 시도합니다." : "auto는 hex · base64 · utf8 해석을 모두 시도합니다.";
+      $("f-asalt").classList.toggle("hidden", !pw);
+    });
+  }
+  $("asec-eye").addEventListener("click", () => {
+    const k = $("asec"), show = k.type === "password";
+    k.type = show ? "text" : "password";
+    $("asec-eye").textContent = show ? "숨기기" : "보기";
+  });
   $("mode").addEventListener("change", refresh);
 
   // ---------- 입력값 바이트 길이 힌트
@@ -491,7 +575,21 @@
   }
 
   // ---------- 출력
+  function batchLine(r) {
+    if (r === null) return "";
+    if (r.err) return "#ERROR " + r.err;
+    if (state.fmt === "hex") return C.toHex(r.plain);
+    if (state.fmt === "base64") return C.toB64(r.plain);
+    try { return C.utf8dec(r.plain).replace(/\\/g, "\\\\").replace(/\r/g, "\\r").replace(/\n/g, "\\n"); }
+    catch (e) { return "hex:" + C.toHex(r.plain); }
+  }
   function render() {
+    if (state.batch) {
+      $("out").value = state.batch.map(batchLine).join("\n");
+      const ok = state.batch.filter((r) => r && !r.err).length, bad = state.batch.filter((r) => r && r.err).length;
+      $("out-hint").textContent = `일괄 처리 ${ok + bad}건 · 한 줄이 입력 한 줄에 대응합니다. 평문의 줄바꿈은 \\n, 텍스트가 아닌 결과는 hex:로 표시합니다.`;
+      return;
+    }
     const r = state.result, out = $("out");
     if (!r) { out.value = ""; $("out-hint").textContent = ""; return; }
     if (state.fmt === "hex") out.value = C.toHex(r);
@@ -517,9 +615,10 @@
     setTimeout(() => { $("copy").textContent = "복사"; }, 1200);
   });
   $("download").addEventListener("click", () => {
-    if (!state.result) return;
-    const url = URL.createObjectURL(new Blob([state.result], { type: "application/octet-stream" }));
-    const a = Object.assign(document.createElement("a"), { href: url, download: "decrypted.bin" });
+    if (!state.result && !state.batch) return;
+    const blob = state.batch ? new Blob([$("out").value + "\n"], { type: "text/plain;charset=utf-8" }) : new Blob([state.result], { type: "application/octet-stream" });
+    const url = URL.createObjectURL(blob);
+    const a = Object.assign(document.createElement("a"), { href: url, download: state.batch ? "decrypted.txt" : "decrypted.bin" });
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
@@ -528,6 +627,136 @@
   function status(msg, kind) { const s = $("status"); s.textContent = msg; s.className = "status " + kind; }
   const val = (id) => $(id).value;
   const dec = (id, label) => C.decode(val(id), val(id + "-enc"), label);
+  const showDerived = (label, text) => {
+    $("reckey-label").textContent = label; $("reckey").value = text; state.reckeyTab = state.tab;
+    $("f-reckey").classList.remove("hidden");
+  };
+  const describeInfo = (i) => `솔트(${i.saltSource}): ${C.toHex(i.salt) || "-"}\n키: ${C.toHex(i.key)}\nIV(${i.ivSource}): ${C.toHex(i.iv) || "-"}`;
+  const join2 = (a, b) => { const o = new Uint8Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; };
+
+  /** 현재 탭 설정으로 암호문 한 건을 복호화하는 함수. 키·개인키는 한 번만 읽습니다. */
+  async function makeDecryptor() {
+    if (state.tab === "rsa") {
+      if (!val("pem").trim()) throw new C.DecryptError("RSA 개인키를 입력하세요.");
+      const priv = await C.loadPrivateKey(val("pem"), val("pass"));
+      return (d) => C.rsaDecrypt(priv, d, val("rsapad"));
+    }
+    const alg = algSel.value, mode = $("mode").value, stream = isStream(alg);
+    const noIv = alg === "rc4" || (!stream && mode === "ecb");
+    const ivPre = !noIv && $("ivpre").checked ? Number(val("ivprefix")) : 0;
+    if (!noIv && $("ivpre").checked && !(ivPre >= 1)) throw new C.DecryptError("암호문 앞에 붙은 IV 길이(바이트)를 입력하세요.");
+    const fixedIv = noIv || ivPre || !val("iv").trim() ? new Uint8Array(0) : dec("iv", "IV");
+    const tag = val("tag").trim() ? dec("tag", "태그") : null;
+    const tagPos = ivPre && C.isAead(alg, mode) ? val("tagpos") : "end";
+    const tagAfter = tagPos === "after-iv" && !tag ? (stream ? 16 : Number(val("taglen"))) : 0;
+    const symOpts = { mode, padding: val("pad"), tagLen: Number(val("taglen")), aad: val("aad") ? dec("aad", "AAD") : null, counter: Number(val("counter")) || 0 };
+    const layout = (d) => {
+      const s = C.splitLayout(d, { ivLen: ivPre, tagLen: tagAfter, tagPos });
+      return { iv: ivPre ? s.iv : fixedIv, tag: s.tag || tag, body: s.body };
+    };
+
+    if (state.tab === "password") {
+      if (!val("pw")) throw new C.DecryptError("비밀번호를 입력하세요.");
+      const pw = C.decode(val("pw"), val("pw-enc"), "비밀번호");
+      const saltGiven = val("salt").trim() ? dec("salt", "솔트") : null;
+      const saltPre = $("saltpre").checked ? Number(val("saltprefix")) : 0;
+      if ($("saltpre").checked && !(saltPre >= 1)) throw new C.DecryptError("암호문 앞에 붙은 솔트 길이(바이트)를 입력하세요.");
+      if (saltPre && saltGiven) throw new C.DecryptError("솔트를 직접 입력했으면 '솔트가 암호문 앞에 붙어 있음'을 끄세요.");
+      const kdfOpts = { kdf: val("kdf"), hash: val("kdfhash"), iterations: Number(val("iter")) || 1, keyLen: Number(val("keylen")),
+        scryptN: Number(val("sn")), scryptR: Number(val("sr")), scryptP: Number(val("sp")) };
+      const f = async (d) => {
+        let salt = saltGiven, saltSource;
+        if (saltPre) {
+          if (C.splitSalted(d).salt) throw new C.DecryptError("Salted__ 헤더가 있는 암호문입니다. '솔트가 암호문 앞에 붙어 있음'을 끄세요.");
+          const s = C.splitLayout(d, { saltLen: saltPre });
+          salt = s.salt; d = s.body; saltSource = "암호문 앞부분";
+        }
+        let hdr = new Uint8Array(0);
+        if (d.length >= 16 && C.splitSalted(d).salt) { hdr = d.slice(0, 16); d = d.subarray(16); }
+        const L = layout(d);
+        try {
+          const r = await C.passwordDecrypt(alg, pw, join2(hdr, L.body), { ...symOpts, ...kdfOpts, salt, saltSource, iv: L.iv.length ? L.iv : null, tag: L.tag });
+          f.info = r.info;
+          return r.plain;
+        } catch (e) { if (e.info) f.info = e.info; throw e; }
+      };
+      return f;
+    }
+    let key;
+    if (state.tab === "sym") {
+      if (!val("key").trim()) throw new C.DecryptError("대칭키를 입력하세요.");
+      key = dec("key", "키");
+    } else {
+      if (!val("pem").trim()) throw new C.DecryptError("RSA 개인키를 입력하세요.");
+      if (!val("enckey").trim()) throw new C.DecryptError("RSA로 암호화된 대칭키를 입력하세요.");
+      const priv = await C.loadPrivateKey(val("pem"), val("pass"));
+      key = await C.rsaDecrypt(priv, dec("enckey", "암호화된 키"), val("rsapad"));
+      showDerived("복원된 대칭키 (hex)", C.toHex(key));
+    }
+    return (d) => { const L = layout(d); return C.symDecrypt(alg, key, L.iv, L.body, { ...symOpts, tag: L.tag }); };
+  }
+
+  // ---------- 자동 탐색
+  const whyText = (r) => r.verified ? (r.mode === "kw" ? "무결성 검사 통과 (확실)" : "인증 태그 검증 성공 (확실)")
+    : `텍스트 ${Math.round(r.text * 100)}%` + (r.padding === "pkcs7" ? " · 패딩 정상" : "") + (r.magic ? ` · ${r.magic} 형식` : "");
+  function previewText(p) {
+    if (C.textScore(p) >= 0.8) { const t = C.utf8dec(p, false).replace(/\r/g, "\\r").replace(/\n/g, "\\n"); return t.length > 160 ? t.slice(0, 160) + "…" : t; }
+    return "hex " + C.toHex(p.subarray(0, 64)) + (p.length > 64 ? "…" : "");
+  }
+  async function runAuto() {
+    const box = $("auto-results");
+    box.textContent = "";
+    if (!val("asec")) throw new C.DecryptError(state.akind === "key" ? "대칭키를 입력하세요." : "비밀번호를 입력하세요.");
+    const datas = val("data-enc") === "auto" ? C.variants(val("data").trim(), "auto", ["hex", "base64"], "암호문") : [[val("data-enc"), dec("data", "암호문")]];
+    const iv = val("iv").trim() ? dec("iv", "IV") : null;
+    const opts = state.akind === "key"
+      ? { keys: C.variants(val("asec"), val("asec-enc"), ["hex", "base64", "utf8"], "키"), iv }
+      : { password: C.decode(val("asec"), val("asec-enc"), "비밀번호"), iv, salt: val("asalt").trim() ? C.decode(val("asalt"), "auto", "솔트") : null };
+    const t0 = performance.now();
+    const { found, tried } = await C.autoSearch(datas, opts);
+    const ms = Math.round(performance.now() - t0);
+    if (!found.length) {
+      state.result = null; render();
+      throw new C.DecryptError(`후보 ${tried}개를 시도했지만 그럴듯한 결과가 없습니다. 키(또는 비밀번호)가 맞는지, 키가 해시로 유도되는 방식인지, 암호문이 잘리지 않았는지 확인하세요.`);
+    }
+    found.slice(0, 8).forEach((r, i) => {
+      const el = document.createElement("div");
+      el.className = "cand" + (i === 0 ? " best" : "");
+      const head = document.createElement("div"); head.className = "cand-head";
+      const sc = document.createElement("span"); sc.className = "score"; sc.textContent = `#${i + 1} · 점수 ${r.score}`;
+      const why = document.createElement("span"); why.textContent = whyText(r);
+      head.append(sc, why);
+      const desc = document.createElement("div"); desc.textContent = C.autoDescribe(r);
+      const pv = document.createElement("div"); pv.className = "mono"; pv.textContent = "미리보기: " + previewText(r.plain);
+      const cmd = document.createElement("div"); cmd.className = "mono cmd"; cmd.textContent = "CLI: " + C.autoCommand(r);
+      const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn"; btn.textContent = "이 설정으로 복호화";
+      btn.addEventListener("click", () => applyCandidate(r));
+      el.append(head, desc, pv, cmd, btn);
+      box.appendChild(el);
+    });
+    state.result = found[0].plain; render();
+    const close = found.length > 1 && !found[0].verified && found[0].score - found[1].score < 5;
+    status(`후보 ${tried}개를 ${ms}ms 동안 시도해 ${found.length}개를 찾았습니다.` + (close ? " 1·2순위 점수 차이가 작으니 미리보기를 비교해 보세요." : "") + " 결과 칸에는 1순위 결과의 앞부분을 표시합니다.", "ok");
+  }
+  function applyCandidate(r) {
+    const tab = r.kind === "key" ? "sym" : "password";
+    if (tab === "sym") { $("key").value = val("asec"); $("key-enc").value = r.keyEnc; }
+    else { $("pw").value = val("asec"); $("pw-enc").value = val("asec-enc"); $("kdf").value = r.kdf; $("kdfhash").value = r.hash; $("iter").value = r.iter; $("salt").value = r.saltSrc === "직접 입력" ? val("asalt") : ""; $("saltpre").checked = false; }
+    algSel.value = r.alg;
+    if (r.mode) $("mode").value = r.mode;
+    $("pad").value = r.padding || "pkcs7";
+    if (r.dataEnc !== "binary") $("data-enc").value = r.dataEnc;
+    $("ivpre").checked = r.ivSrc === "prefix";
+    if (r.ivSrc === "prefix") { $("ivprefix").value = r.ivLen; state.ivLenTouched = true; $("tagpos").value = r.tagPos; }
+    else if (r.ivSrc === "zero" || r.ivSrc === "key") { $("iv").value = C.toHex(r.iv); $("iv-enc").value = "hex"; }
+    else if (r.ivSrc !== "given") $("iv").value = "";
+    $("tag").value = "";
+    setTab(tab);
+    if (tab === "password") $("keylen").value = String(r.keyLen);
+    run();
+  }
+
+  // ---------- 실행
   async function run() {
     const btn = $("run");
     btn.disabled = true;
@@ -535,62 +764,31 @@
     await new Promise((r) => setTimeout(r, 10));
     try {
       if (!val("data").trim()) throw new C.DecryptError("암호문을 입력하세요.");
-      let key, result;
-      const showDerived = (label, text) => {
-        $("reckey-label").textContent = label; $("reckey").value = text; state.reckeyTab = state.tab;
-        $("f-reckey").classList.remove("hidden");
-      };
-      if (state.tab === "password") {
-        if (!val("pw")) throw new C.DecryptError("비밀번호를 입력하세요.");
-        const alg = algSel.value, mode = $("mode").value;
-        const opts = {
-          kdf: val("kdf"), hash: val("kdfhash"), iterations: Number(val("iter")) || 1, keyLen: Number(val("keylen")),
-          salt: val("salt").trim() ? dec("salt", "솔트") : null,
-          iv: val("iv").trim() && alg !== "rc4" && !(mode === "ecb" && !isStream(alg)) ? dec("iv", "IV") : null,
-          scryptN: Number(val("sn")), scryptR: Number(val("sr")), scryptP: Number(val("sp")),
-          mode, padding: val("pad"), tag: val("tag").trim() ? dec("tag", "태그") : null, tagLen: Number(val("taglen")),
-          aad: val("aad") ? dec("aad", "AAD") : null, counter: Number(val("counter")) || 0,
-        };
-        const describe = (i) => `솔트(${i.saltSource}): ${C.toHex(i.salt) || "-"}\n키: ${C.toHex(i.key)}\nIV(${i.ivSource}): ${C.toHex(i.iv) || "-"}`;
-        try {
-          const r = await C.passwordDecrypt(alg, C.decode(val("pw"), val("pw-enc"), "비밀번호"), dec("data", "암호문"), opts);
-          result = r.plain;
-          showDerived("유도된 값 (hex)", describe(r.info));
-        } catch (e) {
-          if (e.info) showDerived("유도된 값 (hex) · 복호화 실패 시점", describe(e.info));
-          throw e;
+      state.batch = null;
+      if (state.tab === "auto") { await runAuto(); return; }
+      const f = await makeDecryptor();
+      if ($("batch").checked) {
+        const lines = val("data").split(/\r?\n/);
+        while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+        const results = [];
+        for (const line of lines) {
+          if (!line.trim()) { results.push(null); continue; }
+          try { results.push({ plain: await f(C.decode(line.trim(), val("data-enc"), "암호문")) }); }
+          catch (e) { if (!(e instanceof C.DecryptError)) throw e; results.push({ err: e.message.split(/(?<=\.) /)[0] }); }
         }
-      } else if (state.tab !== "sym") {
-        if (!val("pem").trim()) throw new C.DecryptError("RSA 개인키를 입력하세요.");
-        const priv = await C.loadPrivateKey(val("pem"), val("pass"));
-        if (state.tab === "rsa") {
-          result = await C.rsaDecrypt(priv, dec("data", "암호문"), val("rsapad"));
-        } else {
-          if (!val("enckey").trim()) throw new C.DecryptError("RSA로 암호화된 대칭키를 입력하세요.");
-          key = await C.rsaDecrypt(priv, dec("enckey", "암호화된 키"), val("rsapad"));
-          showDerived("복원된 대칭키 (hex)", C.toHex(key));
-        }
-      } else {
-        if (!val("key").trim()) throw new C.DecryptError("대칭키를 입력하세요.");
-        key = dec("key", "키");
+        state.result = null; state.batch = results; render();
+        const ok = results.filter((r) => r && !r.err).length, bad = results.filter((r) => r && r.err).length;
+        status(`${ok + bad}건 중 ${ok}건 성공` + (bad ? `, ${bad}건 실패 (#ERROR 줄)` : ""), bad ? "err" : "ok");
+        return;
       }
-      if (!result) {
-        const alg = algSel.value, mode = $("mode").value;
-        const noIv = alg === "rc4" || (!isStream(alg) && mode === "ecb");
-        const iv = noIv || !val("iv").trim() ? new Uint8Array(0) : dec("iv", "IV");
-        result = C.symDecrypt(alg, key, iv, dec("data", "암호문"), {
-          mode, padding: val("pad"),
-          tag: val("tag").trim() ? dec("tag", "태그") : null,
-          tagLen: Number(val("taglen")),
-          aad: val("aad") ? dec("aad", "AAD") : null,
-          counter: Number(val("counter")) || 0,
-        });
-      }
+      let result;
+      try { result = await f(dec("data", "암호문")); }
+      finally { if (f.info) showDerived(result ? "유도된 값 (hex)" : "유도된 값 (hex) · 복호화 실패 시점", describeInfo(f.info)); }
       state.result = result;
       render();
       status(`복호화 성공 · ${result.length}바이트`, "ok");
     } catch (e) {
-      state.result = null;
+      state.result = null; state.batch = null;
       render();
       status(e instanceof C.DecryptError ? e.message : `오류: ${e.message}`, "err");
     } finally {
@@ -600,8 +798,8 @@
   $("run").addEventListener("click", run);
   document.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) run(); });
   $("clear").addEventListener("click", () => {
-    for (const id of ["key", "iv", "data", "tag", "aad", "enckey", "pem", "pass", "reckey", "pw", "salt"]) $(id).value = "";
-    state.result = null; render(); status("", ""); updateHints();
+    for (const id of ["key", "iv", "data", "tag", "aad", "enckey", "pem", "pass", "reckey", "pw", "salt", "asec", "asalt"]) $(id).value = "";
+    state.result = null; state.batch = null; $("auto-results").textContent = ""; render(); status("", ""); updateHints();
     $("f-reckey").classList.add("hidden");
   });
 
