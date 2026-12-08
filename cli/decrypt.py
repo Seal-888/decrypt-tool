@@ -1,0 +1,689 @@
+#!/usr/bin/env python3
+"""
+decrypt-tool CLI: IV + 암호문 + 키로 복호화하는 도구.
+
+명령
+  sym     대칭키 복호화 (AES, ARIA, SEED, SM4, Camellia, 3DES, DES, Blowfish, IDEA,
+          ChaCha20, ChaCha20-Poly1305, XChaCha20-Poly1305, RC4)
+  rsa     RSA 개인키로 암호문을 직접 복호화
+  hybrid  RSA 개인키로 암호화된 대칭키를 먼저 풀고, 그 키 + IV로 암호문 복호화
+  password  비밀번호 + 솔트로 키(와 IV)를 유도해 복호화
+            OpenSSL enc / CryptoJS 의 "Salted__" 형식은 솔트를 자동으로 읽습니다.
+            KDF: EVP_BytesToKey(MD5/SHA), PBKDF2, scrypt
+  list    지원 알고리즘·모드 목록
+
+값 입력 규칙
+  - 값 앞에 @를 붙이면 파일에서 읽습니다.  예) --data @cipher.b64
+  - '-'를 주면 표준입력에서 읽습니다.       예) --data -
+  - --key를 생략하면 화면에 보이지 않는 프롬프트로 입력받습니다 (셸 히스토리에 키가 남지 않게).
+
+라이선스: MIT
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import binascii
+import getpass
+import hashlib
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+try:
+    import warnings
+    warnings.filterwarnings("ignore", category=DeprecationWarning)
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding as asym_padding
+    from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
+    from cryptography.hazmat.decrepit.ciphers import algorithms as old_algs
+except ImportError:  # pragma: no cover
+    sys.exit("cryptography 44 이상이 필요합니다:  pip install -U cryptography")
+
+from aria import ARIA
+
+__version__ = "1.0.0"
+
+
+class DecryptError(Exception):
+    """사용자에게 그대로 보여줄 오류."""
+
+
+# ================================================================ 알고리즘 정의
+# name: (블록 크기, 허용 키 길이(바이트), 설명)
+BLOCK_CIPHERS = {
+    "aes":      (16, (16, 24, 32), "AES-128/192/256"),
+    "aria":     (16, (16, 24, 32), "ARIA-128/192/256 (KS X 1213)"),
+    "seed":     (16, (16,),        "SEED-128 (KISA)"),
+    "sm4":      (16, (16,),        "SM4 (GB/T 32907)"),
+    "camellia": (16, (16, 24, 32), "Camellia-128/192/256"),
+    "3des":     (8,  (16, 24),     "Triple DES (2-key / 3-key)"),
+    "des":      (8,  (8,),         "DES (취약, 레거시 호환용)"),
+    "blowfish": (8,  tuple(range(4, 57)), "Blowfish (4~56바이트 키)"),
+    "idea":     (8,  (16,),        "IDEA"),
+}
+STREAM_CIPHERS = {
+    "chacha20":           "ChaCha20 (32바이트 키, 8/12/16바이트 nonce)",
+    "chacha20-poly1305":  "ChaCha20-Poly1305 AEAD (RFC 8439)",
+    "xchacha20-poly1305": "XChaCha20-Poly1305 AEAD (24바이트 nonce)",
+    "rc4":                "RC4 (취약, IV 없음)",
+}
+MODES = {
+    "ecb":  "IV 없음, 블록 단위 (패턴 노출, 비권장)",
+    "cbc":  "IV = 블록 크기",
+    "cfb":  "CFB (전체 블록 세그먼트, CFB128/CFB64)",
+    "cfb8": "CFB8 (1바이트 세그먼트)",
+    "ofb":  "OFB",
+    "ctr":  "CTR (IV = 초기 카운터 블록, 블록 전체 big-endian 증가)",
+    "gcm":  "GCM AEAD (128비트 블록 알고리즘 전용, 태그 검증)",
+    "ccm":  "CCM AEAD (128비트 블록 전용, nonce 7~13바이트)",
+    "kw":   "Key Wrap RFC 3394 (128비트 블록 전용, IV 기본값 A6A6A6A6A6A6A6A6)",
+}
+PADDINGS = ("pkcs7", "none", "zero", "x923", "iso7816", "iso10126")
+ENCODINGS = ("auto", "hex", "base64", "utf8")
+
+
+def make_block(alg: str, key: bytes):
+    """(encrypt_blocks, decrypt_blocks) 함수 쌍. 입력은 블록 크기의 배수."""
+    if alg not in BLOCK_CIPHERS:
+        raise DecryptError(f"알 수 없는 알고리즘: {alg}")
+    bs, sizes, _ = BLOCK_CIPHERS[alg]
+    if len(key) not in sizes:
+        want = "4~56" if alg == "blowfish" else "/".join(map(str, sizes))
+        raise DecryptError(f"{alg.upper()} 키 길이가 {len(key)}바이트입니다. {want}바이트여야 합니다.")
+    if alg == "aria":
+        a = ARIA(key)
+        return a.encrypt_blocks, a.decrypt_blocks
+    impl = {
+        "aes": lambda: algorithms.AES(key),
+        "seed": lambda: old_algs.SEED(key),
+        "sm4": lambda: algorithms.SM4(key),
+        "camellia": lambda: algorithms.Camellia(key),
+        "3des": lambda: old_algs.TripleDES(key),
+        "des": lambda: old_algs.TripleDES(key * 3),
+        "blowfish": lambda: old_algs.Blowfish(key),
+        "idea": lambda: old_algs.IDEA(key),
+    }[alg]()
+    c = Cipher(impl, modes.ECB())
+    return (lambda d: c.encryptor().update(d)), (lambda d: c.decryptor().update(d))
+
+
+# ================================================================ 운용 모드
+def xor(a: bytes, b: bytes) -> bytes:
+    return bytes(x ^ y for x, y in zip(a, b))
+
+
+def unpad(data: bytes, scheme: str, bs: int) -> bytes:
+    if scheme == "none" or not data:
+        return data
+    if scheme == "zero":
+        return data.rstrip(b"\x00")
+    if scheme == "iso7816":
+        i = data.rfind(b"\x80")
+        if i < 0 or data[i + 1:].strip(b"\x00"):
+            raise DecryptError("ISO 7816-4 패딩 오류: 키나 IV가 틀렸을 가능성이 큽니다.")
+        return data[:i]
+    n = data[-1]
+    if n < 1 or n > bs or n > len(data):
+        raise DecryptError(f"{scheme.upper()} 패딩 오류: 키나 IV가 틀렸을 가능성이 큽니다. (패딩이 없으면 --padding none)")
+    body = data[-n:-1]
+    if scheme == "pkcs7" and any(b != n for b in body):
+        raise DecryptError("PKCS#7 패딩 오류: 키나 IV가 틀렸을 가능성이 큽니다. (패딩이 없으면 --padding none)")
+    if scheme == "x923" and any(body):
+        raise DecryptError("ANSI X9.23 패딩 오류: 키나 IV가 틀렸을 가능성이 큽니다.")
+    return data[:-n]
+
+
+def inc(block: bytes, nbytes: int) -> bytes:
+    """뒤쪽 nbytes를 big-endian 정수로 보고 1 증가."""
+    head, tail = block[:-nbytes], block[-nbytes:]
+    v = (int.from_bytes(tail, "big") + 1) % (1 << (8 * nbytes))
+    return head + v.to_bytes(nbytes, "big")
+
+
+def ctr_stream(enc, start: bytes, n: int, ctr_bytes: int) -> bytes:
+    bs = len(start)
+    blocks, cb = [], start
+    for _ in range((n + bs - 1) // bs):
+        blocks.append(cb)
+        cb = inc(cb, ctr_bytes)
+    return enc(b"".join(blocks))[:n]
+
+
+def gf_mul(x: int, y: int) -> int:
+    R, z, v = 0xE1 << 120, 0, y
+    for i in range(127, -1, -1):
+        if (x >> i) & 1:
+            z ^= v
+        v = (v >> 1) ^ R if v & 1 else v >> 1
+    return z
+
+
+def ghash(h: int, aad: bytes, ct: bytes) -> bytes:
+    def blocks(d):
+        d += b"\x00" * (-len(d) % 16)
+        return [int.from_bytes(d[i:i + 16], "big") for i in range(0, len(d), 16)]
+    y = 0
+    for b in blocks(aad) + blocks(ct) + [((len(aad) * 8) << 64) | (len(ct) * 8)]:
+        y = gf_mul(y ^ b, h)
+    return y.to_bytes(16, "big")
+
+
+def gcm_decrypt(enc, key_alg, key, iv, data, tag, aad):
+    if not iv:
+        raise DecryptError("GCM IV(nonce)가 비어 있습니다.")
+    if key_alg == "aes" and len(tag) == 16:  # 빠른 경로
+        try:
+            return AESGCM(key).decrypt(iv, data + tag, aad or None)
+        except InvalidTag:
+            raise DecryptError("GCM 인증 실패: 키·IV·태그·AAD 중 하나가 맞지 않거나 데이터가 변조됐습니다.")
+    h = int.from_bytes(enc(b"\x00" * 16), "big")
+    j0 = iv + b"\x00\x00\x00\x01" if len(iv) == 12 else ghash(h, b"", iv)
+    expect = xor(enc(j0), ghash(h, aad, data))[:len(tag)]
+    if not _ct_eq(expect, tag):
+        raise DecryptError("GCM 인증 실패: 키·IV·태그·AAD 중 하나가 맞지 않거나 데이터가 변조됐습니다.")
+    return xor(data, ctr_stream(enc, inc(j0, 4), len(data), 4))
+
+
+def ccm_decrypt(enc, iv, data, tag, aad):
+    n, m = len(iv), len(tag)
+    if not 7 <= n <= 13:
+        raise DecryptError(f"CCM nonce는 7~13바이트여야 합니다 (현재 {n}바이트).")
+    if m not in (4, 6, 8, 10, 12, 14, 16):
+        raise DecryptError(f"CCM 태그 길이는 4~16 사이 짝수여야 합니다 (현재 {m}).")
+    q = 15 - n
+    a0 = bytes([q - 1]) + iv + b"\x00" * q
+    plain = xor(data, ctr_stream(enc, inc(a0, q), len(data), q))
+    flags = (0x40 if aad else 0) | (((m - 2) // 2) << 3) | (q - 1)
+    b = bytes([flags]) + iv + len(plain).to_bytes(q, "big")
+    if aad:
+        la = len(aad)
+        hdr = la.to_bytes(2, "big") if la < 0xFF00 else b"\xff\xfe" + la.to_bytes(4, "big")
+        a = hdr + aad
+        b += a + b"\x00" * (-len(a) % 16)
+    b += plain + b"\x00" * (-len(plain) % 16)
+    mac = b"\x00" * 16
+    for i in range(0, len(b), 16):
+        mac = enc(xor(mac, b[i:i + 16]))
+    if not _ct_eq(xor(mac[:m], enc(a0)[:m]), tag):
+        raise DecryptError("CCM 인증 실패: 키·nonce·태그·AAD 중 하나가 맞지 않거나 데이터가 변조됐습니다.")
+    return plain
+
+
+def kw_unwrap(dec, data, iv):
+    if len(data) % 8 or len(data) < 24:
+        raise DecryptError("Key Wrap 데이터는 24바이트 이상, 8의 배수여야 합니다.")
+    n = len(data) // 8 - 1
+    a = data[:8]
+    r = [data[8 * (i + 1):8 * (i + 2)] for i in range(n)]
+    for j in range(5, -1, -1):
+        for i in range(n, 0, -1):
+            t = (n * j + i).to_bytes(8, "big")
+            b = dec(xor(a, t) + r[i - 1])
+            a, r[i - 1] = b[:8], b[8:]
+    if not _ct_eq(a, iv or bytes.fromhex("A6A6A6A6A6A6A6A6")):
+        raise DecryptError("Key Wrap 무결성 검사 실패: KEK가 틀렸거나 데이터가 변조됐습니다.")
+    return b"".join(r)
+
+
+def _ct_eq(a: bytes, b: bytes) -> bool:
+    import hmac
+    return hmac.compare_digest(a, b)
+
+
+def block_decrypt(alg, key, iv, data, mode, padding, tag, aad, tag_len):
+    bs = BLOCK_CIPHERS[alg][0]
+    enc, dec = make_block(alg, key)
+    if mode in ("gcm", "ccm", "kw") and bs != 16:
+        raise DecryptError(f"{mode.upper()} 모드는 128비트 블록 알고리즘에서만 쓸 수 있습니다.")
+    if mode in ("gcm", "ccm"):
+        if tag is None:
+            if len(data) < tag_len:
+                raise DecryptError(f"암호문이 태그 길이({tag_len})보다 짧습니다.")
+            data, tag = data[:-tag_len], data[-tag_len:]
+        aad = aad or b""
+        return gcm_decrypt(enc, alg, key, iv, data, tag, aad) if mode == "gcm" else ccm_decrypt(enc, iv, data, tag, aad)
+    if mode == "kw":
+        return kw_unwrap(dec, data, iv)
+    if mode != "ecb" and len(iv) != bs:
+        raise DecryptError(f"{alg.upper()}-{mode.upper()} IV는 {bs}바이트여야 합니다 (현재 {len(iv)}바이트).")
+
+    if mode in ("ecb", "cbc"):
+        if len(data) % bs:
+            raise DecryptError(f"암호문 길이({len(data)})가 블록 크기 {bs}의 배수가 아닙니다. 인코딩이나 모드를 확인하세요.")
+        out = dec(data)
+        if mode == "cbc":
+            out = xor(out, iv + data[:-bs])
+        return unpad(out, padding, bs)
+    if mode == "ctr":
+        return xor(data, ctr_stream(enc, iv, len(data), bs))
+    if mode == "ofb":
+        ks, s = [], iv
+        for _ in range((len(data) + bs - 1) // bs):
+            s = enc(s)
+            ks.append(s)
+        return xor(data, b"".join(ks))
+    if mode == "cfb":
+        full = data + b"\x00" * (-len(data) % bs)
+        prev = iv + full[:-bs]
+        return xor(data, enc(prev))
+    if mode == "cfb8":
+        out, reg = bytearray(), iv
+        for c in data:
+            out.append(c ^ enc(reg)[0])
+            reg = reg[1:] + bytes([c])
+        return bytes(out)
+    raise DecryptError(f"지원하지 않는 모드: {mode}")
+
+
+# ================================================================ 스트림·AEAD
+def _rotl(v, c):
+    return ((v << c) & 0xFFFFFFFF) | (v >> (32 - c))
+
+
+def hchacha20(key: bytes, nonce16: bytes) -> bytes:
+    import struct
+    s = [0x61707865, 0x3320646E, 0x79622D32, 0x6B206574]
+    s += list(struct.unpack("<8I", key)) + list(struct.unpack("<4I", nonce16))
+
+    def qr(a, b, c, d):
+        s[a] = (s[a] + s[b]) & 0xFFFFFFFF; s[d] = _rotl(s[d] ^ s[a], 16)
+        s[c] = (s[c] + s[d]) & 0xFFFFFFFF; s[b] = _rotl(s[b] ^ s[c], 12)
+        s[a] = (s[a] + s[b]) & 0xFFFFFFFF; s[d] = _rotl(s[d] ^ s[a], 8)
+        s[c] = (s[c] + s[d]) & 0xFFFFFFFF; s[b] = _rotl(s[b] ^ s[c], 7)
+    for _ in range(10):
+        qr(0, 4, 8, 12); qr(1, 5, 9, 13); qr(2, 6, 10, 14); qr(3, 7, 11, 15)
+        qr(0, 5, 10, 15); qr(1, 6, 11, 12); qr(2, 7, 8, 13); qr(3, 4, 9, 14)
+    return struct.pack("<8I", *(s[0:4] + s[12:16]))
+
+
+def stream_decrypt(alg, key, iv, data, tag, aad, counter, tag_len):
+    if alg == "rc4":
+        if not 1 <= len(key) <= 256:
+            raise DecryptError("RC4 키는 1~256바이트여야 합니다.")
+        return Cipher(old_algs.ARC4(key), None).decryptor().update(data)
+    if len(key) != 32:
+        raise DecryptError(f"ChaCha20 계열 키는 32바이트여야 합니다 (현재 {len(key)}바이트).")
+    if alg == "chacha20":
+        if len(iv) == 16:
+            nonce = iv
+        elif len(iv) == 12:
+            nonce = counter.to_bytes(4, "little") + iv
+        elif len(iv) == 8:
+            nonce = counter.to_bytes(8, "little") + iv
+        else:
+            raise DecryptError("ChaCha20 nonce는 8, 12, 16바이트 중 하나여야 합니다.")
+        return Cipher(algorithms.ChaCha20(key, nonce), None).decryptor().update(data)
+    # AEAD
+    if tag is None:
+        if len(data) < 16:
+            raise DecryptError("암호문이 Poly1305 태그(16바이트)보다 짧습니다.")
+        data, tag = data[:-16], data[-16:]
+    if len(tag) != 16:
+        raise DecryptError("Poly1305 태그는 16바이트여야 합니다.")
+    if alg == "xchacha20-poly1305":
+        if len(iv) != 24:
+            raise DecryptError(f"XChaCha20 nonce는 24바이트여야 합니다 (현재 {len(iv)}바이트).")
+        key, iv = hchacha20(key, iv[:16]), b"\x00" * 4 + iv[16:]
+    elif len(iv) != 12:
+        raise DecryptError(f"ChaCha20-Poly1305 nonce는 12바이트여야 합니다 (현재 {len(iv)}바이트).")
+    try:
+        return ChaCha20Poly1305(key).decrypt(iv, data + tag, aad or None)
+    except InvalidTag:
+        raise DecryptError("Poly1305 인증 실패: 키·nonce·태그·AAD 중 하나가 맞지 않거나 데이터가 변조됐습니다.")
+
+
+def sym_decrypt(alg, key, iv, data, *, mode="cbc", padding="pkcs7", tag=None, aad=None,
+                tag_len=16, counter=0) -> bytes:
+    alg = alg.lower()
+    if alg in STREAM_CIPHERS:
+        return stream_decrypt(alg, key, iv, data, tag, aad, counter, tag_len)
+    return block_decrypt(alg, key, iv, data, mode.lower(), padding, tag, aad, tag_len)
+
+
+# ================================================================ RSA
+RSA_PADDINGS = ("oaep-sha1", "oaep-sha256", "oaep-sha384", "oaep-sha512", "pkcs1v15")
+
+
+def load_private_key(blob: bytes, passphrase: bytes | None) -> RSAPrivateKey:
+    loaders = (serialization.load_pem_private_key, serialization.load_der_private_key)
+    last = None
+    for loader in loaders:
+        try:
+            key = loader(blob, password=passphrase)
+            break
+        except TypeError:
+            raise DecryptError("암호로 보호된 개인키입니다. --passphrase를 지정하세요 ('-'면 프롬프트).")
+        except ValueError as e:
+            last = e
+    else:
+        raise DecryptError(f"개인키를 읽을 수 없습니다. PEM/DER 형식과 패스프레이즈를 확인하세요. ({last})")
+    if not isinstance(key, RSAPrivateKey):
+        raise DecryptError("RSA 개인키가 아닙니다.")
+    return key
+
+
+def rsa_decrypt(priv: RSAPrivateKey, data: bytes, scheme: str) -> bytes:
+    if scheme == "pkcs1v15":
+        pad = asym_padding.PKCS1v15()
+    else:
+        h = {"oaep-sha1": hashes.SHA1, "oaep-sha256": hashes.SHA256,
+             "oaep-sha384": hashes.SHA384, "oaep-sha512": hashes.SHA512}[scheme]()
+        pad = asym_padding.OAEP(mgf=asym_padding.MGF1(algorithm=h), algorithm=h, label=None)
+    try:
+        return priv.decrypt(data, pad)
+    except ValueError:
+        raise DecryptError(f"RSA 복호화 실패({scheme}): 개인키나 패딩 방식(--rsa-padding)이 맞지 않습니다.")
+
+
+# ================================================================ 비밀번호 기반 (솔트 + KDF)
+KDFS = ("evp", "pbkdf2", "scrypt")
+KDF_HASHES = ("md5", "sha1", "sha256", "sha384", "sha512")
+DEFAULT_KEY_LEN = {"aes": 32, "aria": 32, "camellia": 32, "seed": 16, "sm4": 16, "3des": 24, "des": 8,
+                   "blowfish": 16, "idea": 16, "chacha20": 32, "chacha20-poly1305": 32,
+                   "xchacha20-poly1305": 32, "rc4": 16}
+SALTED = b"Salted__"
+
+
+def derived_iv_len(alg: str, mode: str) -> int:
+    """IV를 직접 주지 않았을 때 KDF 출력에서 떼어낼 IV 길이 (OpenSSL enc 규칙)."""
+    if alg in STREAM_CIPHERS:
+        return {"chacha20": 16, "chacha20-poly1305": 12, "xchacha20-poly1305": 24, "rc4": 0}[alg]
+    if mode in ("ecb", "kw"):
+        return 0
+    if mode in ("gcm", "ccm"):
+        return 12
+    return BLOCK_CIPHERS[alg][0]
+
+
+def split_salted(data: bytes):
+    """OpenSSL "Salted__" 헤더가 있으면 (솔트, 본문), 없으면 (None, data)."""
+    if data[:8] == SALTED:
+        if len(data) < 16:
+            raise DecryptError("Salted__ 헤더 뒤에 8바이트 솔트가 없습니다. 데이터가 잘렸는지 확인하세요.")
+        return data[8:16], data[16:]
+    return None, data
+
+
+def kdf_derive(password: bytes, salt: bytes, n: int, kdf: str, hash_name: str, iterations: int,
+               scrypt_n: int = 16384, scrypt_r: int = 8, scrypt_p: int = 1) -> bytes:
+    if iterations < 1:
+        raise DecryptError("반복 횟수는 1 이상이어야 합니다.")
+    if kdf == "evp":  # OpenSSL EVP_BytesToKey
+        out, prev = b"", b""
+        while len(out) < n:
+            prev = hashlib.new(hash_name, prev + password + salt).digest()
+            for _ in range(iterations - 1):
+                prev = hashlib.new(hash_name, prev).digest()
+            out += prev
+        return out[:n]
+    if kdf == "pbkdf2":
+        return hashlib.pbkdf2_hmac(hash_name, password, salt, iterations, n)
+    if kdf == "scrypt":
+        from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+        if scrypt_n < 2 or scrypt_n & (scrypt_n - 1):
+            raise DecryptError("scrypt N은 2의 거듭제곱이어야 합니다 (예: 16384).")
+        return Scrypt(salt=salt, length=n, n=scrypt_n, r=scrypt_r, p=scrypt_p).derive(password)
+    raise DecryptError(f"알 수 없는 KDF: {kdf}")
+
+
+def password_decrypt(alg, password: bytes, data: bytes, *, salt=None, kdf="evp", hash_name=None,
+                     iterations=None, key_len=None, iv=None, mode="cbc", padding="pkcs7", tag=None,
+                     aad=None, tag_len=16, counter=0, scrypt_n=16384, scrypt_r=8, scrypt_p=1):
+    """비밀번호로 키(와 IV)를 유도해 복호화. (평문, 정보 dict) 반환."""
+    alg, mode = alg.lower(), mode.lower()
+    if alg not in DEFAULT_KEY_LEN:
+        raise DecryptError(f"알 수 없는 알고리즘: {alg}")
+    hash_name = hash_name or ("md5" if kdf == "evp" else "sha256")
+    iterations = iterations or (1 if kdf == "evp" else 10000)
+    header_salt, body = split_salted(data)
+    if header_salt is not None:
+        if salt and salt != header_salt:
+            raise DecryptError(f"입력한 솔트({salt.hex()})와 암호문 헤더의 솔트({header_salt.hex()})가 다릅니다.")
+        salt, source = header_salt, "Salted__ 헤더"
+    elif salt:
+        source = "직접 입력"
+    else:
+        salt, source = b"", "없음 (openssl -nosalt)"
+    key_len = key_len or DEFAULT_KEY_LEN[alg]
+    iv_len = 0 if iv else derived_iv_len(alg, mode)
+    material = kdf_derive(password, salt, key_len + iv_len, kdf, hash_name, iterations, scrypt_n, scrypt_r, scrypt_p)
+    key = material[:key_len]
+    info = dict(salt=salt, salt_source=source, key=key, iv=iv or material[key_len:], kdf=kdf, hash=hash_name,
+                iterations=iterations, iv_source="직접 입력" if iv else "KDF 유도")
+    try:
+        plain = sym_decrypt(alg, key, info["iv"], body, mode=mode, padding=padding, tag=tag, aad=aad,
+                            tag_len=tag_len, counter=counter)
+    except DecryptError as e:
+        if "패딩" in str(e) or "인증" in str(e):
+            raise DecryptError(f"{e}\n    비밀번호, KDF, 해시(OpenSSL 1.1 이상 enc 기본은 sha256, CryptoJS·OpenSSL 1.0은 md5), "
+                               "반복 횟수, 키 길이(AES 기본 32바이트)를 확인하세요.")
+        raise
+    return plain, info
+
+
+# ================================================================ 입출력
+HEX_RE = re.compile(r"^(0x)?[0-9a-fA-F]+$")
+
+
+def read_value(raw, *, binary=False):
+    if raw is None:
+        return None
+    if raw == "-":
+        return sys.stdin.buffer.read() if binary else sys.stdin.read()
+    if raw.startswith("@"):
+        path = raw[1:]
+        try:
+            with open(path, "rb" if binary else "r", **({} if binary else {"encoding": "utf-8"})) as f:
+                return f.read()
+        except OSError as e:
+            raise DecryptError(f"파일을 읽을 수 없습니다: {path} ({e.strerror})")
+    return raw
+
+
+def decode(value, enc: str, name: str) -> bytes:
+    if isinstance(value, bytes):
+        return value
+    if enc == "utf8":
+        return value.encode("utf-8")
+    compact = re.sub(r"\s+", "", value)
+    if enc == "auto":
+        enc = "hex" if HEX_RE.match(compact) and len(compact.removeprefix("0x")) % 2 == 0 else "base64"
+    try:
+        if enc == "hex":
+            return bytes.fromhex(compact.removeprefix("0x"))
+        b64 = compact.replace("-", "+").replace("_", "/")
+        b64 += "=" * (-len(b64) % 4)
+        return base64.b64decode(b64, validate=True)
+    except (ValueError, binascii.Error):
+        raise DecryptError(f"{name} 값을 {enc}(으)로 해석할 수 없습니다. --{name}-enc 옵션을 확인하세요.")
+
+
+def emit(data: bytes, fmt: str, out_path: str | None) -> None:
+    if out_path:
+        with open(out_path, "wb") as f:
+            f.write(data)
+        print(f"[+] {len(data)}바이트를 {out_path}에 저장했습니다.", file=sys.stderr)
+        return
+    if fmt == "hex":
+        print(data.hex())
+    elif fmt == "base64":
+        print(base64.b64encode(data).decode())
+    else:
+        try:
+            print(data.decode("utf-8"))
+        except UnicodeDecodeError:
+            print("[!] UTF-8 텍스트가 아니어서 hex로 출력합니다. (--out-format으로 변경 가능)", file=sys.stderr)
+            print(data.hex())
+
+
+# ================================================================ CLI
+def add_sym_args(p: argparse.ArgumentParser, with_key: bool) -> None:
+    g = p.add_argument_group("대칭 복호화")
+    g.add_argument("-a", "--alg", default="aes", choices=list(BLOCK_CIPHERS) + list(STREAM_CIPHERS),
+                   help="알고리즘 (기본 aes)")
+    g.add_argument("-m", "--mode", default="cbc", choices=list(MODES), help="블록 암호 모드 (기본 cbc)")
+    if with_key:
+        g.add_argument("-k", "--key", help="대칭키 (생략 시 프롬프트 입력)")
+        g.add_argument("--key-enc", choices=ENCODINGS, default="auto", help="키 인코딩 (기본 auto)")
+    g.add_argument("-i", "--iv", help="IV / nonce (ECB·RC4는 불필요)")
+    g.add_argument("-d", "--data", required=True, help="암호문 (@파일, - 는 stdin)")
+    g.add_argument("-p", "--padding", default="pkcs7", choices=PADDINGS, help="ECB/CBC 패딩 (기본 pkcs7)")
+    g.add_argument("--tag", help="GCM/CCM/Poly1305 태그 (암호문 뒤에 붙어 있으면 생략)")
+    g.add_argument("--tag-len", type=int, default=16, help="암호문 뒤에 붙은 태그 길이 (기본 16)")
+    g.add_argument("--aad", help="AEAD 추가 인증 데이터")
+    g.add_argument("--counter", type=int, default=0, help="ChaCha20 초기 블록 카운터 (기본 0)")
+    for name, default in (("iv", "auto"), ("data", "auto"), ("tag", "auto"), ("aad", "utf8")):
+        g.add_argument(f"--{name}-enc", choices=ENCODINGS, default=default, help=f"{name} 인코딩 (기본 {default})")
+    g.add_argument("--data-binary", action="store_true", help="@파일 암호문을 원시 바이너리로 읽음")
+
+
+def add_out_args(p):
+    p.add_argument("--out-format", choices=("text", "hex", "base64"), default="text", help="출력 형식 (기본 text)")
+    p.add_argument("-o", "--output", help="결과를 파일로 저장 (원시 바이트)")
+
+
+def add_rsa_args(p, data_name="--data"):
+    p.add_argument("--private-key", required=True, help="RSA 개인키 PEM/DER (@파일 권장)")
+    p.add_argument("--passphrase", help="개인키 패스프레이즈 ('-'면 프롬프트)")
+    p.add_argument("--rsa-padding", choices=RSA_PADDINGS, default="oaep-sha256", help="RSA 패딩 (기본 oaep-sha256)")
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(prog="decrypt.py", description="IV + 암호문 + 키 복호화 도구")
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("sym", help="대칭키 복호화")
+    add_sym_args(s, with_key=True)
+    add_out_args(s)
+
+    r = sub.add_parser("rsa", help="RSA 개인키로 직접 복호화")
+    add_rsa_args(r)
+    r.add_argument("-d", "--data", required=True, help="RSA 암호문")
+    r.add_argument("--data-enc", choices=ENCODINGS, default="auto")
+    r.add_argument("--data-binary", action="store_true")
+    add_out_args(r)
+
+    h = sub.add_parser("hybrid", help="RSA로 감싼 대칭키를 풀고 복호화")
+    add_rsa_args(h)
+    h.add_argument("--enc-key", required=True, help="RSA로 암호화된 대칭키")
+    h.add_argument("--enc-key-enc", choices=ENCODINGS, default="auto")
+    h.add_argument("--show-key", action="store_true", help="복원된 대칭키를 stderr에 hex로 표시")
+    add_sym_args(h, with_key=False)
+    add_out_args(h)
+
+    pw = sub.add_parser("password", help="비밀번호 + 솔트로 복호화 (OpenSSL enc / CryptoJS 호환)")
+    g = pw.add_argument_group("비밀번호 / KDF")
+    g.add_argument("-P", "--password", help="비밀번호 (생략 시 프롬프트 입력)")
+    g.add_argument("--password-enc", choices=ENCODINGS, default="utf8", help="비밀번호 인코딩 (기본 utf8)")
+    g.add_argument("--salt", help="솔트 (암호문이 Salted__로 시작하면 생략)")
+    g.add_argument("--salt-enc", choices=ENCODINGS, default="auto", help="솔트 인코딩 (기본 auto)")
+    g.add_argument("--kdf", choices=KDFS, default="evp",
+                   help="evp=EVP_BytesToKey(openssl enc 기본·CryptoJS), pbkdf2, scrypt (기본 evp)")
+    g.add_argument("--hash", choices=KDF_HASHES, help="KDF 해시 (기본: evp는 md5, 그 외 sha256)")
+    g.add_argument("--iter", type=int, help="반복 횟수 (기본: evp 1, pbkdf2 10000 = openssl -pbkdf2 기본값)")
+    g.add_argument("--scrypt-n", type=int, default=16384, help="scrypt N (기본 16384)")
+    g.add_argument("--scrypt-r", type=int, default=8, help="scrypt r (기본 8)")
+    g.add_argument("--scrypt-p", type=int, default=1, help="scrypt p (기본 1)")
+    g.add_argument("--key-len", type=int, help="유도할 키 길이(바이트). 기본: AES·ARIA·Camellia·ChaCha 32, 3DES 24, DES 8, 그 외 16")
+    g.add_argument("--show-key", action="store_true", help="유도된 키·IV·솔트를 stderr에 표시")
+    add_sym_args(pw, with_key=False)
+    add_out_args(pw)
+
+    sub.add_parser("list", help="지원 알고리즘·모드 목록")
+    return ap
+
+
+def _private_key(args):
+    blob = read_value(args.private_key, binary=True)
+    if isinstance(blob, str):
+        blob = blob.encode()
+    pw = None
+    if args.passphrase == "-":
+        pw = getpass.getpass("개인키 패스프레이즈: ").encode()
+    elif args.passphrase:
+        pw = read_value(args.passphrase).encode()
+    return load_private_key(blob, pw)
+
+
+def _sym_inputs(args):
+    iv = decode(read_value(args.iv), args.iv_enc, "iv") if args.iv else b""
+    data = decode(read_value(args.data, binary=args.data_binary), args.data_enc, "data")
+    tag = decode(read_value(args.tag), args.tag_enc, "tag") if args.tag else None
+    aad = decode(read_value(args.aad), args.aad_enc, "aad") if args.aad else None
+    return iv, data, tag, aad
+
+
+def run(args) -> bytes:
+    if args.cmd == "rsa":
+        data = decode(read_value(args.data, binary=args.data_binary), args.data_enc, "data")
+        return rsa_decrypt(_private_key(args), data, args.rsa_padding)
+
+    iv, data, tag, aad = _sym_inputs(args)
+    if args.cmd == "password":
+        raw = read_value(args.password) if args.password is not None else getpass.getpass("비밀번호: ")
+        password = decode(raw, args.password_enc, "password")
+        salt = decode(read_value(args.salt), args.salt_enc, "salt") if args.salt else None
+        plain, info = password_decrypt(args.alg, password, data, salt=salt, kdf=args.kdf, hash_name=args.hash,
+                                       iterations=args.iter, key_len=args.key_len, iv=iv or None, mode=args.mode,
+                                       padding=args.padding, tag=tag, aad=aad, tag_len=args.tag_len,
+                                       counter=args.counter, scrypt_n=args.scrypt_n, scrypt_r=args.scrypt_r,
+                                       scrypt_p=args.scrypt_p)
+        if args.show_key:
+            print(f"[+] 솔트({info['salt_source']}): {info['salt'].hex() or '(없음)'}", file=sys.stderr)
+            print(f"[+] KDF: {info['kdf']} / {info['hash']} / {info['iterations']}회", file=sys.stderr)
+            print(f"[+] 키: {info['key'].hex()}", file=sys.stderr)
+            print(f"[+] IV({info['iv_source']}): {info['iv'].hex() or '(없음)'}", file=sys.stderr)
+        return plain
+    if args.cmd == "sym":
+        raw = read_value(args.key) if args.key else getpass.getpass("대칭키: ")
+        key = decode(raw, args.key_enc, "key")
+    else:
+        enc_key = decode(read_value(args.enc_key), args.enc_key_enc, "enc-key")
+        key = rsa_decrypt(_private_key(args), enc_key, args.rsa_padding)
+        if args.show_key:
+            print(f"[+] 복원된 대칭키({len(key)}바이트): {key.hex()}", file=sys.stderr)
+    return sym_decrypt(args.alg, key, iv, data, mode=args.mode, padding=args.padding, tag=tag,
+                       aad=aad, tag_len=args.tag_len, counter=args.counter)
+
+
+def print_list():
+    print("블록 암호 (-a)")
+    for k, (bs, _, d) in BLOCK_CIPHERS.items():
+        print(f"  {k:<10} {bs * 8:>3}비트 블록  {d}")
+    print("\n스트림 / AEAD (-a)")
+    for k, d in STREAM_CIPHERS.items():
+        print(f"  {k:<20} {d}")
+    print("\n블록 모드 (-m)")
+    for k, d in MODES.items():
+        print(f"  {k:<5} {d}")
+    print("\n패딩 (-p):", ", ".join(PADDINGS))
+    print("RSA 패딩 (--rsa-padding):", ", ".join(RSA_PADDINGS))
+    print("비밀번호 KDF (--kdf):", ", ".join(KDFS), "/ 해시 (--hash):", ", ".join(KDF_HASHES))
+
+
+def main(argv=None) -> int:
+    for s in (sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(encoding="utf-8")
+    args = build_parser().parse_args(argv)
+    if args.cmd == "list":
+        print_list()
+        return 0
+    try:
+        plain = run(args)
+    except DecryptError as e:
+        print(f"[-] {e}", file=sys.stderr)
+        return 1
+    emit(plain, args.out_format, args.output)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

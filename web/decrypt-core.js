@@ -1,0 +1,1286 @@
+/*!
+ * decrypt-core.js: 브라우저/Node 공용 순수 JavaScript 복호화 엔진
+ * 외부 라이브러리·네트워크 없이 동작합니다. (WebCrypto가 있으면 해시·PBKDF2에만 사용, 없으면 순수 JS)
+ *
+ * 블록 암호: AES, ARIA, SEED, SM4, Camellia, 3DES, DES, Blowfish, IDEA
+ * 모드: ECB, CBC, CFB, CFB8, OFB, CTR, GCM, CCM, KW(RFC 3394)
+ * 스트림/AEAD: ChaCha20, ChaCha20-Poly1305, XChaCha20-Poly1305, RC4
+ * RSA: OAEP(SHA-1/256/384/512), PKCS#1 v1.5 / PKCS#1·PKCS#8·암호화된 PKCS#8(PBES2) 개인키
+ *
+ * License: MIT
+ */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.DecryptCore = factory();
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  class DecryptError extends Error {}
+  const fail = (msg) => { throw new DecryptError(msg); };
+
+  // ============================================================ 바이트 유틸
+  const u8 = (n) => new Uint8Array(n);
+  const fromHex = (h) => {
+    const s = h.replace(/^0x/i, "");
+    const out = u8(s.length >> 1);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(s.substr(i * 2, 2), 16);
+    return out;
+  };
+  const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const fromB64 = (s) => {
+    let t = s.replace(/-/g, "+").replace(/_/g, "/");
+    while (t.length % 4) t += "=";
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(t)) throw new Error("bad base64");
+    const clean = t.replace(/=+$/, "");
+    const out = u8(Math.floor((clean.length * 3) / 4));
+    let bits = 0, acc = 0, j = 0;
+    for (const ch of clean) {
+      acc = (acc << 6) | B64.indexOf(ch); bits += 6;
+      if (bits >= 8) { bits -= 8; out[j++] = (acc >> bits) & 255; }
+    }
+    return out.subarray(0, j);
+  };
+  const toB64 = (b) => {
+    let s = "";
+    for (let i = 0; i < b.length; i += 3) {
+      const n = (b[i] << 16) | ((b[i + 1] || 0) << 8) | (b[i + 2] || 0);
+      s += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + (i + 1 < b.length ? B64[(n >> 6) & 63] : "=") + (i + 2 < b.length ? B64[n & 63] : "=");
+    }
+    return s;
+  };
+  const utf8 = (s) => new TextEncoder().encode(s);
+  const utf8dec = (b, fatal = true) => new TextDecoder("utf-8", { fatal }).decode(b);
+  const concat = (...arrs) => {
+    const out = u8(arrs.reduce((n, a) => n + a.length, 0));
+    let o = 0;
+    for (const a of arrs) { out.set(a, o); o += a.length; }
+    return out;
+  };
+  const xor = (a, b) => { const n = Math.min(a.length, b.length), o = u8(n); for (let i = 0; i < n; i++) o[i] = a[i] ^ b[i]; return o; };
+  const ctEq = (a, b) => { if (a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i]; return d === 0; };
+  const rotl32 = (v, c) => ((v << c) | (v >>> (32 - c))) >>> 0;
+
+  /** 문자열 → 바이트. enc: auto | hex | base64 | utf8 */
+  function decode(value, enc = "auto", name = "값") {
+    if (value instanceof Uint8Array) return value;
+    if (enc === "utf8") return utf8(value);
+    const compact = value.replace(/\s+/g, "");
+    if (enc === "auto") enc = /^(0x)?[0-9a-fA-F]+$/.test(compact) && compact.replace(/^0x/i, "").length % 2 === 0 ? "hex" : "base64";
+    try {
+      if (enc === "hex") {
+        if (!/^(0x)?[0-9a-fA-F]*$/.test(compact) || compact.replace(/^0x/i, "").length % 2) throw new Error();
+        return fromHex(compact);
+      }
+      return fromB64(compact);
+    } catch (e) {
+      fail(`${name} 값을 ${enc}(으)로 해석할 수 없습니다. 인코딩 선택을 확인하세요.`);
+    }
+  }
+
+  // ============================================================ AES (FIPS 197)
+  const AES = (() => {
+    const S = u8(256), SI = u8(256);
+    const rotl8 = (x, s) => ((x << s) | (x >> (8 - s))) & 255;
+    let p = 1, q = 1;
+    do {
+      p = (p ^ (p << 1) ^ (p & 0x80 ? 0x1b : 0)) & 255;
+      q ^= q << 1; q ^= q << 2; q ^= q << 4; q &= 255;
+      if (q & 0x80) q ^= 0x09;
+      S[p] = (q ^ rotl8(q, 1) ^ rotl8(q, 2) ^ rotl8(q, 3) ^ rotl8(q, 4) ^ 0x63) & 255;
+    } while (p !== 1);
+    S[0] = 0x63;
+    for (let i = 0; i < 256; i++) SI[S[i]] = i;
+    const mul = (a, b) => { let r = 0; while (b) { if (b & 1) r ^= a; a = (a << 1) ^ (a & 0x80 ? 0x11b : 0); b >>= 1; } return r & 255; };
+    const T = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)];
+    const D = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)];
+    for (let i = 0; i < 256; i++) {
+      const s = S[i], si = SI[i];
+      let t = ((mul(s, 2) << 24) | (s << 16) | (s << 8) | mul(s, 3)) >>> 0;
+      let d = ((mul(si, 14) << 24) | (mul(si, 9) << 16) | (mul(si, 13) << 8) | mul(si, 11)) >>> 0;
+      for (let k = 0; k < 4; k++) { T[k][i] = t; D[k][i] = d; t = ((t >>> 8) | (t << 24)) >>> 0; d = ((d >>> 8) | (d << 24)) >>> 0; }
+    }
+    function expand(key) {
+      const nk = key.length / 4, nr = nk + 6, w = new Uint32Array(4 * (nr + 1));
+      for (let i = 0; i < nk; i++) w[i] = ((key[4 * i] << 24) | (key[4 * i + 1] << 16) | (key[4 * i + 2] << 8) | key[4 * i + 3]) >>> 0;
+      let rcon = 1;
+      for (let i = nk; i < w.length; i++) {
+        let t = w[i - 1];
+        if (i % nk === 0) {
+          t = ((S[(t >>> 16) & 255] << 24) | (S[(t >>> 8) & 255] << 16) | (S[t & 255] << 8) | S[t >>> 24]) ^ (rcon << 24);
+          rcon = mul(rcon, 2);
+        } else if (nk > 6 && i % nk === 4) {
+          t = (S[t >>> 24] << 24) | (S[(t >>> 16) & 255] << 16) | (S[(t >>> 8) & 255] << 8) | S[t & 255];
+        }
+        w[i] = (w[i - nk] ^ t) >>> 0;
+      }
+      const dw = new Uint32Array(w.length);
+      for (let r = 0; r <= nr; r++) {
+        for (let c = 0; c < 4; c++) {
+          const v = w[4 * (nr - r) + c];
+          dw[4 * r + c] = r === 0 || r === nr ? v
+            : (D[0][S[v >>> 24]] ^ D[1][S[(v >>> 16) & 255]] ^ D[2][S[(v >>> 8) & 255]] ^ D[3][S[v & 255]]) >>> 0;
+        }
+      }
+      return { w, dw, nr };
+    }
+    function crypt(b, rk, nr, TT, SB, inv) {
+      let s0 = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) ^ rk[0];
+      let s1 = ((b[4] << 24) | (b[5] << 16) | (b[6] << 8) | b[7]) ^ rk[1];
+      let s2 = ((b[8] << 24) | (b[9] << 16) | (b[10] << 8) | b[11]) ^ rk[2];
+      let s3 = ((b[12] << 24) | (b[13] << 16) | (b[14] << 8) | b[15]) ^ rk[3];
+      const [A, B, C, Dd] = TT;
+      for (let r = 1; r < nr; r++) {
+        const k = 4 * r;
+        let t0, t1, t2, t3;
+        if (!inv) {
+          t0 = A[s0 >>> 24] ^ B[(s1 >>> 16) & 255] ^ C[(s2 >>> 8) & 255] ^ Dd[s3 & 255] ^ rk[k];
+          t1 = A[s1 >>> 24] ^ B[(s2 >>> 16) & 255] ^ C[(s3 >>> 8) & 255] ^ Dd[s0 & 255] ^ rk[k + 1];
+          t2 = A[s2 >>> 24] ^ B[(s3 >>> 16) & 255] ^ C[(s0 >>> 8) & 255] ^ Dd[s1 & 255] ^ rk[k + 2];
+          t3 = A[s3 >>> 24] ^ B[(s0 >>> 16) & 255] ^ C[(s1 >>> 8) & 255] ^ Dd[s2 & 255] ^ rk[k + 3];
+        } else {
+          t0 = A[s0 >>> 24] ^ B[(s3 >>> 16) & 255] ^ C[(s2 >>> 8) & 255] ^ Dd[s1 & 255] ^ rk[k];
+          t1 = A[s1 >>> 24] ^ B[(s0 >>> 16) & 255] ^ C[(s3 >>> 8) & 255] ^ Dd[s2 & 255] ^ rk[k + 1];
+          t2 = A[s2 >>> 24] ^ B[(s1 >>> 16) & 255] ^ C[(s0 >>> 8) & 255] ^ Dd[s3 & 255] ^ rk[k + 2];
+          t3 = A[s3 >>> 24] ^ B[(s2 >>> 16) & 255] ^ C[(s1 >>> 8) & 255] ^ Dd[s0 & 255] ^ rk[k + 3];
+        }
+        s0 = t0; s1 = t1; s2 = t2; s3 = t3;
+      }
+      const out = u8(16), k = 4 * nr;
+      const order = inv ? [[s0, s3, s2, s1], [s1, s0, s3, s2], [s2, s1, s0, s3], [s3, s2, s1, s0]]
+                        : [[s0, s1, s2, s3], [s1, s2, s3, s0], [s2, s3, s0, s1], [s3, s0, s1, s2]];
+      for (let c = 0; c < 4; c++) {
+        const [a, bb, cc, dd] = order[c];
+        const v = ((SB[a >>> 24] << 24) | (SB[(bb >>> 16) & 255] << 16) | (SB[(cc >>> 8) & 255] << 8) | SB[dd & 255]) ^ rk[k + c];
+        out[4 * c] = v >>> 24; out[4 * c + 1] = (v >>> 16) & 255; out[4 * c + 2] = (v >>> 8) & 255; out[4 * c + 3] = v & 255;
+      }
+      return out;
+    }
+    return {
+      S, SI,
+      create(key) {
+        const { w, dw, nr } = expand(key);
+        return { bs: 16, enc: (b) => crypt(b, w, nr, T, S, false), dec: (b) => crypt(b, dw, nr, D, SI, true) };
+      },
+    };
+  })();
+
+  // ============================================================ ARIA (RFC 5794)
+  const ARIA = (() => {
+    const SB1 = AES.S, SB3 = AES.SI;
+    const SB2 = fromHex(
+      "e24e54fc94c24acc620d6a463c4d8bd15efa64cbb497be2bbc772e03d31959c1" +
+      "1d06416b55f09969ea9c18ae63dfe7bb007366fb964c85e43a0945aa0fee10eb" +
+      "2d7ff429accfad918d78c895f92fcecd087a88385c832a2847dbb8c793a41253" +
+      "ff870e3136215848018e377432cae9b1b7ab0cd7c4564226079860d9b6b91140" +
+      "ec208cbda0c984044923f14f501f13dcd8c09e57e3c37b653b028f3ee82592e5" +
+      "15ddfd17a9bfd49a7ec53967fe769d43a7e1d0f568f21b347005a38ad57986a8" +
+      "30c6514b1ea627f635d26e2416825fdae675a2ef2cb21c9f5d6f800a72449b6c" +
+      "900b5b337d5a52f361a1f7b0d63f7c6ded14e0a53d22b3f889de711aafbab581");
+    const SB4 = u8(256);
+    for (let i = 0; i < 256; i++) SB4[SB2[i]] = i;
+    const SL1 = [SB1, SB2, SB3, SB4], SL2 = [SB3, SB4, SB1, SB2];
+    const A = [[3, 4, 6, 8, 9, 13, 14], [2, 5, 7, 8, 9, 12, 15], [1, 4, 6, 10, 11, 12, 15], [0, 5, 7, 10, 11, 13, 14],
+      [0, 2, 5, 8, 11, 14, 15], [1, 3, 4, 9, 10, 14, 15], [0, 2, 7, 9, 10, 12, 13], [1, 3, 6, 8, 11, 12, 13],
+      [0, 1, 4, 7, 10, 13, 15], [0, 1, 5, 6, 11, 12, 14], [2, 3, 5, 6, 8, 13, 15], [2, 3, 4, 7, 9, 12, 14],
+      [1, 2, 6, 7, 9, 11, 12], [0, 3, 6, 7, 8, 10, 13], [0, 3, 4, 5, 9, 11, 14], [1, 2, 4, 5, 8, 10, 15]];
+    const diff = (x) => { const y = u8(16); for (let i = 0; i < 16; i++) { let v = 0; for (const j of A[i]) v ^= x[j]; y[i] = v; } return y; };
+    const sub = (x, sl) => { const y = u8(16); for (let i = 0; i < 16; i++) y[i] = sl[i & 3][x[i]]; return y; };
+    const fo = (d, k) => diff(sub(xor(d, k), SL1));
+    const fe = (d, k) => diff(sub(xor(d, k), SL2));
+    // 128비트 오른쪽 회전
+    const rotr = (x, n) => {
+      const y = u8(16), q = n >> 3, r = n & 7;
+      for (let i = 0; i < 16; i++) {
+        const a = x[(i - q + 32) % 16], b = x[(i - q - 1 + 32) % 16];
+        y[i] = r ? ((a >> r) | (b << (8 - r))) & 255 : a;
+      }
+      return y;
+    };
+    const C = [fromHex("517cc1b727220a94fe13abe8fa9a6ee0"), fromHex("6db14acc9e21c820ff28b1d5ef5de2b0"), fromHex("db92371d2126e9700324977504e8c90e")];
+    function crypt(b, keys) {
+      const n = keys.length - 1;
+      let x = b;
+      for (let r = 0; r < n - 1; r++) x = r % 2 === 0 ? fo(x, keys[r]) : fe(x, keys[r]);
+      return xor(sub(xor(x, keys[n - 1]), SL2), keys[n]);
+    }
+    return {
+      create(key) {
+        const kl = key.length, rounds = { 16: 12, 24: 14, 32: 16 }[kl];
+        const ck = { 16: [0, 1, 2], 24: [1, 2, 0], 32: [2, 0, 1] }[kl].map((i) => C[i]);
+        const KL = key.subarray(0, 16), KR = u8(16);
+        KR.set(key.subarray(16));
+        const w0 = KL, w1 = xor(fo(w0, ck[0]), KR), w2 = xor(fe(w1, ck[1]), w0), w3 = xor(fo(w2, ck[2]), w1);
+        const W = [w0, w1, w2, w3], ek = [];
+        for (const rot of [19, 31, 128 - 61, 128 - 31]) for (let j = 0; j < 4; j++) ek.push(xor(W[j], rotr(W[(j + 1) % 4], rot)));
+        ek.push(xor(W[0], rotr(W[1], 128 - 19)));
+        const e = ek.slice(0, rounds + 1);
+        const d = [e[rounds]];
+        for (let i = 1; i < rounds; i++) d.push(diff(e[rounds - i]));
+        d.push(e[0]);
+        return { bs: 16, enc: (b) => crypt(b, e), dec: (b) => crypt(b, d) };
+      },
+    };
+  })();
+
+  // ============================================================ SEED (RFC 4269)
+  const SEED = (() => {
+    const S1 = fromHex("a985d6d3541dac255d43181e51fcca632844209de0e2c817a58f037bbb13d2ee708c3fa832ddf674ec950b575c5bbd01241c739810ccf2d92ce772839bd186c96050a3eb0db69e4fb75ac678a612afd561c3b441527d8d081f9900190453f7e1fd762f27b08b0eaba26e934d697c090abfeff3c58714fe64de2e4b1a06216b6602f5928a0cb37ed07a4796e52680addfa13037ae36152238f4a7454c81e9849735cbce3c7111c78975fbdaf8945982c4ff493967c0cfd7b80f8e4223916cdba434f148c26f3d2d40be3ebcc1aaba4e553bdc687f9cd84a5677a0ed46b52b65fae3b9b19f5ef9e6b231ea6d5fe4f0cd88163a58d462290733e81b0579906a2a9a");
+    const S2 = fromHex("38e82da6cfdeb3b8af6055c7446f6b5bc36233b529a0e2a7d39111061cbc364bef886ca817c416f4c245e1d63f3d8e98284ef63ea5f90ddfd82b667a272ff17242d441c07367ac8bf7ad801fca2caa34d20beee95d9418f857ae08c513cd86b9ff7dc131f58a6ab1d120d7022204687107db9d9961bee659dd5190dc9aa3abd0810f471ae3ec8dbf967b5ca2a163234dc89e9c3a0c2eba6e9f5af292f34978cc15fb70757f351003646dc674d5b4ea097619fe4012e0bd05fa01f02a5ea956438514899bb0e5487997fc1e82218c1b5f7754b21d254f0046ed5852eb7edac9fd3095653cb6e4bb7c0e5039263284699337e724a4cb530a87d94c838fce3b4ab7");
+    const m = [0xfc, 0xf3, 0xcf, 0x3f];
+    const SS = [0, 1, 2, 3].map((j) => {
+      const t = new Uint32Array(256), sb = j % 2 === 0 ? S1 : S2;
+      // 바이트 위치 j의 마스크 순서 (MSB→LSB)
+      const order = [[3, 2, 1, 0], [0, 3, 2, 1], [1, 0, 3, 2], [2, 1, 0, 3]][j];
+      for (let x = 0; x < 256; x++) {
+        const y = sb[x];
+        t[x] = (((y & m[order[0]]) << 24) | ((y & m[order[1]]) << 16) | ((y & m[order[2]]) << 8) | (y & m[order[3]])) >>> 0;
+      }
+      return t;
+    });
+    const G = (x) => (SS[0][x & 255] ^ SS[1][(x >>> 8) & 255] ^ SS[2][(x >>> 16) & 255] ^ SS[3][x >>> 24]) >>> 0;
+    function F(c, d, k0, k1) {
+      c = (c ^ k0) >>> 0; d = (d ^ k1) >>> 0;
+      let t = G((c ^ d) >>> 0);
+      c = G((c + t) >>> 0);
+      t = G((t + c) >>> 0);
+      c = (c + t) >>> 0;
+      return [c, t];
+    }
+    const rd = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+    const wr = (b, o, v) => { b[o] = v >>> 24; b[o + 1] = (v >>> 16) & 255; b[o + 2] = (v >>> 8) & 255; b[o + 3] = v & 255; };
+    function crypt(b, K, decrypt) {
+      let L0 = rd(b, 0), L1 = rd(b, 4), R0 = rd(b, 8), R1 = rd(b, 12);
+      for (let i = 0; i < 16; i++) {
+        const r = decrypt ? 15 - i : i;
+        const [f0, f1] = F(R0, R1, K[2 * r], K[2 * r + 1]);
+        const n0 = (L0 ^ f0) >>> 0, n1 = (L1 ^ f1) >>> 0;
+        L0 = R0; L1 = R1; R0 = n0; R1 = n1;
+      }
+      const o = u8(16);
+      wr(o, 0, R0); wr(o, 4, R1); wr(o, 8, L0); wr(o, 12, L1);
+      return o;
+    }
+    return {
+      create(key) {
+        let A = rd(key, 0), B = rd(key, 4), C = rd(key, 8), D = rd(key, 12);
+        const K = new Uint32Array(32);
+        let kc = 0x9e3779b9;
+        for (let i = 0; i < 16; i++) {
+          K[2 * i] = G((A + C - kc) >>> 0);
+          K[2 * i + 1] = G((B - D + kc) >>> 0);
+          if (i % 2 === 0) { const t = A; A = ((A >>> 8) | (B << 24)) >>> 0; B = ((B >>> 8) | (t << 24)) >>> 0; }
+          else { const t = C; C = ((C << 8) | (D >>> 24)) >>> 0; D = ((D << 8) | (t >>> 24)) >>> 0; }
+          kc = rotl32(kc, 1);
+        }
+        return { bs: 16, enc: (b) => crypt(b, K, false), dec: (b) => crypt(b, K, true) };
+      },
+    };
+  })();
+
+  // ============================================================ SM4 (GB/T 32907)
+  const SM4 = (() => {
+    const SB = fromHex(
+      "d690e9fecce13db716b614c228fb2c052b679a762abe04c3aa441326498606999c4250f491ef987a33540b43edcfac62" +
+      "e4b31ca9c908e89580df94fa758f3fa64707a7fcf37317ba83593c19e6854fa8686b81b27164da8bf8eb0f4b70569d35" +
+      "1e240e5e6358d1a225227c3b01217887d40046579fd327524c3602e7a0c4c89eeabf8ad240c738b5a3f7f2cef96115a1" +
+      "e0ae5da49b341a55ad933230f58cb1e31df6e22e8266ca60c02923ab0d534e6fd5db3745defd8e2f03ff6a726d6c5b51" +
+      "8d1baf92bbddbc7f11d95c411f105ad80ac13188a5cd7bbd2d74d012b8e5b4b08969974a0c96777e65b9f109c56ec684" +
+      "18f07dec3adc4d2079ee5f3ed7cb3948");
+    const FK = [0xa3b1bac6, 0x56aa3350, 0x677d9197, 0xb27022dc];
+    const CK = [];
+    for (let i = 0; i < 32; i++) {
+      let v = 0;
+      for (let j = 0; j < 4; j++) v = (v << 8) | (((4 * i + j) * 7) & 255);
+      CK.push(v >>> 0);
+    }
+    const tau = (a) => ((SB[a >>> 24] << 24) | (SB[(a >>> 16) & 255] << 16) | (SB[(a >>> 8) & 255] << 8) | SB[a & 255]) >>> 0;
+    const T = (x) => { const b = tau(x); return (b ^ rotl32(b, 2) ^ rotl32(b, 10) ^ rotl32(b, 18) ^ rotl32(b, 24)) >>> 0; };
+    const Tk = (x) => { const b = tau(x); return (b ^ rotl32(b, 13) ^ rotl32(b, 23)) >>> 0; };
+    const rd = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+    function crypt(b, rk) {
+      const X = [rd(b, 0), rd(b, 4), rd(b, 8), rd(b, 12)];
+      for (let i = 0; i < 32; i++) X.push((X[i] ^ T((X[i + 1] ^ X[i + 2] ^ X[i + 3] ^ rk[i]) >>> 0)) >>> 0);
+      const o = u8(16);
+      [X[35], X[34], X[33], X[32]].forEach((v, i) => { o[4 * i] = v >>> 24; o[4 * i + 1] = (v >>> 16) & 255; o[4 * i + 2] = (v >>> 8) & 255; o[4 * i + 3] = v & 255; });
+      return o;
+    }
+    return {
+      create(key) {
+        const K = [0, 1, 2, 3].map((i) => (rd(key, 4 * i) ^ FK[i]) >>> 0), rk = [];
+        for (let i = 0; i < 32; i++) { K.push((K[i] ^ Tk((K[i + 1] ^ K[i + 2] ^ K[i + 3] ^ CK[i]) >>> 0)) >>> 0); rk.push(K[i + 4]); }
+        const drk = rk.slice().reverse();
+        return { bs: 16, enc: (b) => crypt(b, rk), dec: (b) => crypt(b, drk) };
+      },
+    };
+  })();
+
+  // ============================================================ Camellia (RFC 3713)
+  const CAMELLIA = (() => {
+    const s1 = fromHex(
+      "70822cecb327c0e5e4855735ea0cae4123ef6b934519a521ed0e4f4e1d6592bd86b8af8f7ceb1fce3e30dc5f5ec50b1aa6e139cad5475d3dd9015ad651566c4d" +
+      "8b0d9a66fbccb02d74122b20f0b18499df4ccbc2347e76056db7a931d11704d714583a61de1b111c320f9c165318f222fe44cfb2c3b57a912408e8a860fc6950" +
+      "aad0a07da1896297545b1e95e0ff64d210c40048a3f775db8a03e6da093fdd94875c8302cd4a90337367f6f39d7fbfe2529bd826c837c63b81966f4b13be632e" +
+      "e979a78c9f6ebc8e29f5f9b62ffdb4597898066ae74671bad425ab4288a28dfa7207b955f8eeac0a36492a683c38f1a44028d37bbbc943c115e3adf477c7809e");
+    const rot8 = (x, n) => ((x << n) | (x >> (8 - n))) & 255;
+    const s2 = s1.map((x) => rot8(x, 1)), s3 = s1.map((x) => rot8(x, 7)), s4 = u8(256);
+    for (let i = 0; i < 256; i++) s4[i] = s1[rot8(i, 1)];
+    // 64비트 값은 [hi, lo] 32비트 쌍
+    function F(xh, xl, kh, kl) {
+      const a = (xh ^ kh) >>> 0, b = (xl ^ kl) >>> 0;
+      const t1 = s1[a >>> 24], t2 = s2[(a >>> 16) & 255], t3 = s3[(a >>> 8) & 255], t4 = s4[a & 255];
+      const t5 = s2[b >>> 24], t6 = s3[(b >>> 16) & 255], t7 = s4[(b >>> 8) & 255], t8 = s1[b & 255];
+      const y1 = t1 ^ t3 ^ t4 ^ t6 ^ t7 ^ t8, y2 = t1 ^ t2 ^ t4 ^ t5 ^ t7 ^ t8, y3 = t1 ^ t2 ^ t3 ^ t5 ^ t6 ^ t8, y4 = t2 ^ t3 ^ t4 ^ t5 ^ t6 ^ t7;
+      const y5 = t1 ^ t2 ^ t6 ^ t7 ^ t8, y6 = t2 ^ t3 ^ t5 ^ t7 ^ t8, y7 = t3 ^ t4 ^ t5 ^ t6 ^ t8, y8 = t1 ^ t4 ^ t5 ^ t6 ^ t7;
+      return [((y1 << 24) | (y2 << 16) | (y3 << 8) | y4) >>> 0, ((y5 << 24) | (y6 << 16) | (y7 << 8) | y8) >>> 0];
+    }
+    const FL = (xh, xl, kh, kl) => { xl = (xl ^ rotl32((xh & kh) >>> 0, 1)) >>> 0; xh = (xh ^ (xl | kl)) >>> 0; return [xh, xl]; };
+    const FLINV = (yh, yl, kh, kl) => { yh = (yh ^ (yl | kl)) >>> 0; yl = (yl ^ rotl32((yh & kh) >>> 0, 1)) >>> 0; return [yh, yl]; };
+    const M128 = (1n << 128n) - 1n, M64 = (1n << 64n) - 1n;
+    const big = (b) => b.reduce((a, x) => (a << 8n) | BigInt(x), 0n);
+    const rotl128 = (v, n) => (n === 0 ? v : ((v << BigInt(n)) | (v >> BigInt(128 - n))) & M128);
+    const pair = (v) => [Number((v >> 32n) & 0xffffffffn), Number(v & 0xffffffffn)];
+    const SIG = ["a09e667f3bcc908b", "b67ae8584caa73b2", "c6ef372fe94f82be", "54ff53a5f1d36f1c", "10e527fade682d1d", "b05688c2b3e6c1fd"].map((h) => pair(BigInt("0x" + h)));
+    function create(key) {
+      const kl = key.length;
+      const KL = big(key.subarray(0, 16));
+      let KR = 0n;
+      if (kl === 24) { const r = big(key.subarray(16, 24)); KR = (r << 64n) | (~r & M64); }
+      if (kl === 32) KR = big(key.subarray(16, 32));
+      const x = KL ^ KR;
+      let [d1h, d1l] = pair(x >> 64n), [d2h, d2l] = pair(x & M64);
+      let f;
+      f = F(d1h, d1l, ...SIG[0]); d2h ^= f[0]; d2l ^= f[1];
+      f = F(d2h >>> 0, d2l >>> 0, ...SIG[1]); d1h ^= f[0]; d1l ^= f[1];
+      const [klh1, kll1] = pair(KL >> 64n), [klh2, kll2] = pair(KL & M64);
+      d1h ^= klh1; d1l ^= kll1; d2h ^= klh2; d2l ^= kll2;
+      f = F(d1h >>> 0, d1l >>> 0, ...SIG[2]); d2h ^= f[0]; d2l ^= f[1];
+      f = F(d2h >>> 0, d2l >>> 0, ...SIG[3]); d1h ^= f[0]; d1l ^= f[1];
+      const toBig = (h, l) => (BigInt(h >>> 0) << 32n) | BigInt(l >>> 0);
+      const KA = (toBig(d1h, d1l) << 64n) | toBig(d2h, d2l);
+      let KB = 0n;
+      if (kl > 16) {
+        const y = KA ^ KR;
+        let [e1h, e1l] = pair(y >> 64n), [e2h, e2l] = pair(y & M64);
+        f = F(e1h, e1l, ...SIG[4]); e2h ^= f[0]; e2l ^= f[1];
+        f = F(e2h >>> 0, e2l >>> 0, ...SIG[5]); e1h ^= f[0]; e1l ^= f[1];
+        KB = (toBig(e1h, e1l) << 64n) | toBig(e2h, e2l);
+      }
+      const half = (v, n, hi) => pair(hi ? rotl128(v, n) >> 64n : rotl128(v, n) & M64);
+      const both = (v, n) => [half(v, n, true), half(v, n, false)];
+      let kw, k, ke;
+      if (kl === 16) {
+        kw = [...both(KL, 0), ...both(KA, 111)];
+        k = [...both(KA, 0), ...both(KL, 15), ...both(KA, 15), ...both(KL, 45), half(KA, 45, true), half(KL, 60, false),
+          ...both(KA, 60), ...both(KL, 94), ...both(KA, 94), ...both(KL, 111)];
+        ke = [...both(KA, 30), ...both(KL, 77)];
+      } else {
+        kw = [...both(KL, 0), ...both(KB, 111)];
+        k = [...both(KB, 0), ...both(KR, 15), ...both(KA, 15), ...both(KB, 30), ...both(KL, 45), ...both(KA, 45),
+          ...both(KR, 60), ...both(KB, 60), ...both(KL, 77), ...both(KR, 94), ...both(KA, 94), ...both(KL, 111)];
+        ke = [...both(KR, 30), ...both(KL, 60), ...both(KA, 77)];
+      }
+      const rounds = k.length; // 18 or 24
+      function crypt(b, decrypt) {
+        const rd = (o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+        const KW = decrypt ? [kw[2], kw[3], kw[0], kw[1]] : kw;
+        const K = decrypt ? k.slice().reverse() : k;
+        const KE = decrypt ? ke.slice().reverse() : ke;
+        let D1h = (rd(0) ^ KW[0][0]) >>> 0, D1l = (rd(4) ^ KW[0][1]) >>> 0, D2h = (rd(8) ^ KW[1][0]) >>> 0, D2l = (rd(12) ^ KW[1][1]) >>> 0;
+        for (let r = 0; r < rounds; r += 2) {
+          let t = F(D1h, D1l, K[r][0], K[r][1]);
+          D2h = (D2h ^ t[0]) >>> 0; D2l = (D2l ^ t[1]) >>> 0;
+          t = F(D2h, D2l, K[r + 1][0], K[r + 1][1]);
+          D1h = (D1h ^ t[0]) >>> 0; D1l = (D1l ^ t[1]) >>> 0;
+          if ((r + 2) % 6 === 0 && r + 2 < rounds) {
+            const i = ((r + 2) / 6 - 1) * 2;
+            [D1h, D1l] = FL(D1h, D1l, KE[i][0], KE[i][1]);
+            [D2h, D2l] = FLINV(D2h, D2l, KE[i + 1][0], KE[i + 1][1]);
+          }
+        }
+        // 출력 = (D2 ^ kw3) || (D1 ^ kw4)
+        const o = u8(16);
+        const vals = [(D2h ^ KW[2][0]) >>> 0, (D2l ^ KW[2][1]) >>> 0, (D1h ^ KW[3][0]) >>> 0, (D1l ^ KW[3][1]) >>> 0];
+        vals.forEach((v, i) => { o[4 * i] = v >>> 24; o[4 * i + 1] = (v >>> 16) & 255; o[4 * i + 2] = (v >>> 8) & 255; o[4 * i + 3] = v & 255; });
+        return o;
+      }
+      return { bs: 16, enc: (b) => crypt(b, false), dec: (b) => crypt(b, true) };
+    }
+    return { create, _s1: s1 };
+  })();
+
+  // ============================================================ DES / 3DES (FIPS 46-3)
+  const DES = (() => {
+    const IP = [58, 50, 42, 34, 26, 18, 10, 2, 60, 52, 44, 36, 28, 20, 12, 4, 62, 54, 46, 38, 30, 22, 14, 6, 64, 56, 48, 40, 32, 24, 16, 8,
+      57, 49, 41, 33, 25, 17, 9, 1, 59, 51, 43, 35, 27, 19, 11, 3, 61, 53, 45, 37, 29, 21, 13, 5, 63, 55, 47, 39, 31, 23, 15, 7];
+    const FP = u8(64);
+    IP.forEach((v, i) => { FP[v - 1] = i + 1; });
+    const E = [32, 1, 2, 3, 4, 5, 4, 5, 6, 7, 8, 9, 8, 9, 10, 11, 12, 13, 12, 13, 14, 15, 16, 17, 16, 17, 18, 19, 20, 21, 20, 21,
+      22, 23, 24, 25, 24, 25, 26, 27, 28, 29, 28, 29, 30, 31, 32, 1];
+    const P = [16, 7, 20, 21, 29, 12, 28, 17, 1, 15, 23, 26, 5, 18, 31, 10, 2, 8, 24, 14, 32, 27, 3, 9, 19, 13, 30, 6, 22, 11, 4, 25];
+    const PC1 = [57, 49, 41, 33, 25, 17, 9, 1, 58, 50, 42, 34, 26, 18, 10, 2, 59, 51, 43, 35, 27, 19, 11, 3, 60, 52, 44, 36,
+      63, 55, 47, 39, 31, 23, 15, 7, 62, 54, 46, 38, 30, 22, 14, 6, 61, 53, 45, 37, 29, 21, 13, 5, 28, 20, 12, 4];
+    const PC2 = [14, 17, 11, 24, 1, 5, 3, 28, 15, 6, 21, 10, 23, 19, 12, 4, 26, 8, 16, 7, 27, 20, 13, 2,
+      41, 52, 31, 37, 47, 55, 30, 40, 51, 45, 33, 48, 44, 49, 39, 56, 34, 53, 46, 42, 50, 36, 29, 32];
+    const SH = [1, 1, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 1];
+    const SBOX = [
+      "14 4 13 1 2 15 11 8 3 10 6 12 5 9 0 7 0 15 7 4 14 2 13 1 10 6 12 11 9 5 3 8 4 1 14 8 13 6 2 11 15 12 9 7 3 10 5 0 15 12 8 2 4 9 1 7 5 11 3 14 10 0 6 13",
+      "15 1 8 14 6 11 3 4 9 7 2 13 12 0 5 10 3 13 4 7 15 2 8 14 12 0 1 10 6 9 11 5 0 14 7 11 10 4 13 1 5 8 12 6 9 3 2 15 13 8 10 1 3 15 4 2 11 6 7 12 0 5 14 9",
+      "10 0 9 14 6 3 15 5 1 13 12 7 11 4 2 8 13 7 0 9 3 4 6 10 2 8 5 14 12 11 15 1 13 6 4 9 8 15 3 0 11 1 2 12 5 10 14 7 1 10 13 0 6 9 8 7 4 15 14 3 11 5 2 12",
+      "7 13 14 3 0 6 9 10 1 2 8 5 11 12 4 15 13 8 11 5 6 15 0 3 4 7 2 12 1 10 14 9 10 6 9 0 12 11 7 13 15 1 3 14 5 2 8 4 3 15 0 6 10 1 13 8 9 4 5 11 12 7 2 14",
+      "2 12 4 1 7 10 11 6 8 5 3 15 13 0 14 9 14 11 2 12 4 7 13 1 5 0 15 10 3 9 8 6 4 2 1 11 10 13 7 8 15 9 12 5 6 3 0 14 11 8 12 7 1 14 2 13 6 15 0 9 10 4 5 3",
+      "12 1 10 15 9 2 6 8 0 13 3 4 14 7 5 11 10 15 4 2 7 12 9 5 6 1 13 14 0 11 3 8 9 14 15 5 2 8 12 3 7 0 4 10 1 13 11 6 4 3 2 12 9 5 15 10 11 14 1 7 6 0 8 13",
+      "4 11 2 14 15 0 8 13 3 12 9 7 5 10 6 1 13 0 11 7 4 9 1 10 14 3 5 12 2 15 8 6 1 4 11 13 12 3 7 14 10 15 6 8 0 5 9 2 6 11 13 8 1 4 10 7 9 5 0 15 14 2 3 12",
+      "13 2 8 4 6 15 11 1 10 9 3 14 5 0 12 7 1 15 13 8 10 3 7 4 12 5 6 11 0 14 9 2 7 11 4 1 9 12 14 2 0 6 10 13 15 3 5 8 2 1 14 7 4 10 8 13 15 12 9 0 3 5 6 11",
+    ].map((s) => s.split(" ").map(Number));
+    const bits = (b) => { const o = u8(b.length * 8); for (let i = 0; i < o.length; i++) o[i] = (b[i >> 3] >> (7 - (i & 7))) & 1; return o; };
+    const perm = (src, table) => { const o = u8(table.length); for (let i = 0; i < table.length; i++) o[i] = src[table[i] - 1]; return o; };
+    function schedule(key) {
+      const k = perm(bits(key), PC1);
+      let C = k.slice(0, 28), D = k.slice(28);
+      const ks = [];
+      for (const s of SH) {
+        C = concat(C.subarray(s), C.subarray(0, s)); D = concat(D.subarray(s), D.subarray(0, s));
+        ks.push(perm(concat(C, D), PC2));
+      }
+      return ks;
+    }
+    function f(R, K) {
+      const x = perm(R, E);
+      for (let i = 0; i < 48; i++) x[i] ^= K[i];
+      const o = u8(32);
+      for (let s = 0; s < 8; s++) {
+        const b = x.subarray(6 * s, 6 * s + 6);
+        const v = SBOX[s][(b[0] * 2 + b[5]) * 16 + b[1] * 8 + b[2] * 4 + b[3] * 2 + b[4]];
+        for (let j = 0; j < 4; j++) o[4 * s + j] = (v >> (3 - j)) & 1;
+      }
+      return perm(o, P);
+    }
+    function block(b, ks) {
+      const x = perm(bits(b), IP);
+      let L = x.slice(0, 32), R = x.slice(32);
+      for (let i = 0; i < 16; i++) { const t = R; const fr = f(R, ks[i]); R = u8(32); for (let j = 0; j < 32; j++) R[j] = L[j] ^ fr[j]; L = t; }
+      const y = perm(concat(R, L), FP), o = u8(8);
+      for (let i = 0; i < 64; i++) o[i >> 3] |= y[i] << (7 - (i & 7));
+      return o;
+    }
+    const single = (key) => { const ks = schedule(key), rks = ks.slice().reverse(); return { enc: (b) => block(b, ks), dec: (b) => block(b, rks) }; };
+    return {
+      create(key) { const d = single(key); return { bs: 8, enc: d.enc, dec: d.dec }; },
+      create3(key) {
+        const k1 = single(key.subarray(0, 8)), k2 = single(key.subarray(8, 16)), k3 = key.length === 24 ? single(key.subarray(16, 24)) : k1;
+        return { bs: 8, enc: (b) => k3.enc(k2.dec(k1.enc(b))), dec: (b) => k1.dec(k2.enc(k3.dec(b))) };
+      },
+    };
+  })();
+
+  // ============================================================ Blowfish
+  const BLOWFISH = (() => {
+    let INIT = null;
+    // 초기값 = 원주율 소수부 16진 8336자리. 내장 표 대신 BigInt로 계산합니다 (최초 1회).
+    function piWords() {
+      if (INIT) return INIT;
+      const digits = 8336, guard = 16, bitsN = BigInt(4 * (digits + guard));
+      const one = 1n << bitsN;
+      const atanInv = (x) => {
+        const X = BigInt(x), x2 = X * X;
+        let term = one / X, sum = term, k = 1n, sign = -1n;
+        while (term !== 0n) { term /= x2; const t = term / (2n * k + 1n); if (t === 0n) break; sum += sign * t; sign = -sign; k++; }
+        return sum;
+      };
+      const pi = 16n * atanInv(5) - 4n * atanInv(239);
+      const frac = (pi - 3n * one) >> BigInt(4 * guard);
+      const hex = frac.toString(16).padStart(digits, "0");
+      const w = new Uint32Array(1042);
+      for (let i = 0; i < 1042; i++) w[i] = parseInt(hex.substr(8 * i, 8), 16);
+      INIT = w;
+      return w;
+    }
+    function create(key) {
+      const init = piWords();
+      const Pa = new Uint32Array(init.subarray(0, 18)), S = [0, 1, 2, 3].map((i) => new Uint32Array(init.subarray(18 + 256 * i, 18 + 256 * (i + 1))));
+      const F = (x) => ((((S[0][x >>> 24] + S[1][(x >>> 16) & 255]) >>> 0) ^ S[2][(x >>> 8) & 255]) + S[3][x & 255]) >>> 0;
+      const encLR = (L, R) => {
+        for (let i = 0; i < 16; i++) { L = (L ^ Pa[i]) >>> 0; R = (R ^ F(L)) >>> 0; [L, R] = [R, L]; }
+        [L, R] = [R, L];
+        return [(L ^ Pa[17]) >>> 0, (R ^ Pa[16]) >>> 0];
+      };
+      const decLR = (L, R) => {
+        for (let i = 17; i > 1; i--) { L = (L ^ Pa[i]) >>> 0; R = (R ^ F(L)) >>> 0; [L, R] = [R, L]; }
+        [L, R] = [R, L];
+        return [(L ^ Pa[0]) >>> 0, (R ^ Pa[1]) >>> 0];
+      };
+      let j = 0;
+      for (let i = 0; i < 18; i++) {
+        let d = 0;
+        for (let k = 0; k < 4; k++) { d = (d << 8) | key[j]; j = (j + 1) % key.length; }
+        Pa[i] = (Pa[i] ^ d) >>> 0;
+      }
+      let L = 0, R = 0;
+      for (let i = 0; i < 18; i += 2) { [L, R] = encLR(L, R); Pa[i] = L; Pa[i + 1] = R; }
+      for (const s of S) for (let i = 0; i < 256; i += 2) { [L, R] = encLR(L, R); s[i] = L; s[i + 1] = R; }
+      const io = (fn) => (b) => {
+        const [l, r] = fn(((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0, ((b[4] << 24) | (b[5] << 16) | (b[6] << 8) | b[7]) >>> 0);
+        return Uint8Array.of(l >>> 24, (l >>> 16) & 255, (l >>> 8) & 255, l & 255, r >>> 24, (r >>> 16) & 255, (r >>> 8) & 255, r & 255);
+      };
+      return { bs: 8, enc: io(encLR), dec: io(decLR) };
+    }
+    return { create, piWords };
+  })();
+
+  // ============================================================ IDEA
+  const IDEA = (() => {
+    const mul = (a, b) => { a = a || 0x10000; b = b || 0x10000; return ((a * b) % 0x10001) & 0xffff; };
+    const add = (a, b) => (a + b) & 0xffff;
+    const neg = (a) => (0x10000 - a) & 0xffff;
+    const inv = (x) => {
+      if (x <= 1) return x;
+      let t0 = 1, t1 = Math.floor(0x10001 / x), y = 0x10001 % x;
+      while (y !== 1) {
+        const q = Math.floor(x / y); x %= y; t0 = (t0 + q * t1) & 0xffff;
+        if (x === 1) return t0;
+        const q2 = Math.floor(y / x); y %= x; t1 = (t1 + q2 * t0) & 0xffff;
+      }
+      return (1 - t1) & 0xffff;
+    };
+    function crypt(b, K) {
+      let x1 = (b[0] << 8) | b[1], x2 = (b[2] << 8) | b[3], x3 = (b[4] << 8) | b[5], x4 = (b[6] << 8) | b[7];
+      for (let r = 0; r < 8; r++) {
+        const k = 6 * r;
+        x1 = mul(x1, K[k]); x2 = add(x2, K[k + 1]); x3 = add(x3, K[k + 2]); x4 = mul(x4, K[k + 3]);
+        const s3 = x3, s2 = x2;
+        const t0 = mul(x1 ^ x3, K[k + 4]);
+        const t1 = mul(add(x2 ^ x4, t0), K[k + 5]);
+        const t2 = add(t0, t1);
+        x1 ^= t1; x4 ^= t2; x2 = s3 ^ t1; x3 = s2 ^ t2;
+      }
+      const y = [mul(x1, K[48]), add(x3, K[49]), add(x2, K[50]), mul(x4, K[51])];
+      return Uint8Array.of(y[0] >> 8, y[0] & 255, y[1] >> 8, y[1] & 255, y[2] >> 8, y[2] & 255, y[3] >> 8, y[3] & 255);
+    }
+    return {
+      create(key) {
+        const EK = [];
+        let kb = 0n;
+        for (const x of key) kb = (kb << 8n) | BigInt(x);
+        const M = (1n << 128n) - 1n;
+        while (EK.length < 52) {
+          for (let i = 0; i < 8 && EK.length < 52; i++) EK.push(Number((kb >> BigInt(112 - 16 * i)) & 0xffffn));
+          kb = ((kb << 25n) | (kb >> 103n)) & M;
+        }
+        const DK = new Array(52);
+        DK[0] = inv(EK[48]); DK[1] = neg(EK[49]); DK[2] = neg(EK[50]); DK[3] = inv(EK[51]);
+        for (let r = 1; r < 8; r++) {
+          const s = 48 - 6 * r, d = 6 * r;
+          DK[d - 2] = EK[s + 4]; DK[d - 1] = EK[s + 5];
+          DK[d] = inv(EK[s]); DK[d + 1] = neg(EK[s + 2]); DK[d + 2] = neg(EK[s + 1]); DK[d + 3] = inv(EK[s + 3]);
+        }
+        DK[46] = EK[4]; DK[47] = EK[5];
+        DK[48] = inv(EK[0]); DK[49] = neg(EK[1]); DK[50] = neg(EK[2]); DK[51] = inv(EK[3]);
+        return { bs: 8, enc: (b) => crypt(b, EK), dec: (b) => crypt(b, DK) };
+      },
+    };
+  })();
+
+  // ============================================================ 알고리즘 목록
+  const BLOCK_CIPHERS = {
+    aes: { bs: 16, keys: [16, 24, 32], label: "AES-128/192/256", create: AES.create },
+    aria: { bs: 16, keys: [16, 24, 32], label: "ARIA-128/192/256 (KS X 1213)", create: ARIA.create },
+    seed: { bs: 16, keys: [16], label: "SEED-128 (KISA)", create: SEED.create },
+    sm4: { bs: 16, keys: [16], label: "SM4", create: SM4.create },
+    camellia: { bs: 16, keys: [16, 24, 32], label: "Camellia-128/192/256", create: CAMELLIA.create },
+    "3des": { bs: 8, keys: [16, 24], label: "Triple DES (2-key / 3-key)", create: DES.create3 },
+    des: { bs: 8, keys: [8], label: "DES (취약, 레거시 호환용)", create: DES.create },
+    blowfish: { bs: 8, keys: Array.from({ length: 53 }, (_, i) => i + 4), label: "Blowfish (4~56바이트 키)", create: BLOWFISH.create },
+    idea: { bs: 8, keys: [16], label: "IDEA", create: IDEA.create },
+  };
+  const STREAM_CIPHERS = {
+    chacha20: "ChaCha20",
+    "chacha20-poly1305": "ChaCha20-Poly1305 (AEAD)",
+    "xchacha20-poly1305": "XChaCha20-Poly1305 (AEAD)",
+    rc4: "RC4 (취약, IV 없음)",
+  };
+  const MODES = { ecb: "ECB", cbc: "CBC", cfb: "CFB", cfb8: "CFB8", ofb: "OFB", ctr: "CTR", gcm: "GCM (AEAD)", ccm: "CCM (AEAD)", kw: "Key Wrap (RFC 3394)" };
+  const PADDINGS = ["pkcs7", "none", "zero", "x923", "iso7816", "iso10126"];
+
+  function makeBlock(alg, key) {
+    const c = BLOCK_CIPHERS[alg];
+    if (!c) fail(`알 수 없는 알고리즘: ${alg}`);
+    if (!c.keys.includes(key.length)) {
+      const want = alg === "blowfish" ? "4~56" : c.keys.join("/");
+      fail(`${alg.toUpperCase()} 키 길이가 ${key.length}바이트입니다. ${want}바이트여야 합니다.`);
+    }
+    return c.create(key);
+  }
+
+  // ============================================================ 운용 모드
+  function unpad(d, scheme, bs) {
+    if (scheme === "none" || d.length === 0) return d;
+    if (scheme === "zero") { let n = d.length; while (n > 0 && d[n - 1] === 0) n--; return d.subarray(0, n); }
+    if (scheme === "iso7816") {
+      let i = d.length - 1;
+      while (i >= 0 && d[i] === 0) i--;
+      if (i < 0 || d[i] !== 0x80) fail("ISO 7816-4 패딩 오류: 키나 IV가 틀렸을 가능성이 큽니다.");
+      return d.subarray(0, i);
+    }
+    const n = d[d.length - 1];
+    if (n < 1 || n > bs || n > d.length) fail(`${scheme.toUpperCase()} 패딩 오류: 키나 IV가 틀렸을 가능성이 큽니다. (패딩이 없으면 'none' 선택)`);
+    for (let i = d.length - n; i < d.length - 1; i++) {
+      if (scheme === "pkcs7" && d[i] !== n) fail("PKCS#7 패딩 오류: 키나 IV가 틀렸을 가능성이 큽니다. (패딩이 없으면 'none' 선택)");
+      if (scheme === "x923" && d[i] !== 0) fail("ANSI X9.23 패딩 오류: 키나 IV가 틀렸을 가능성이 큽니다.");
+    }
+    return d.subarray(0, d.length - n);
+  }
+  const inc = (b, n) => { const o = b.slice(); for (let i = o.length - 1; i >= o.length - n; i--) { o[i] = (o[i] + 1) & 255; if (o[i]) break; } return o; };
+  function ctrStream(enc, start, n, ctrBytes) {
+    const bs = start.length, out = u8(Math.ceil(n / bs) * bs);
+    let cb = start;
+    for (let o = 0; o < out.length; o += bs) { out.set(enc(cb), o); cb = inc(cb, ctrBytes); }
+    return out.subarray(0, n);
+  }
+  // GF(2^128) 곱셈 (GCM)
+  const big = (b) => b.reduce((a, x) => (a << 8n) | BigInt(x), 0n);
+  const toBytes = (v, n) => { const o = u8(n); for (let i = n - 1; i >= 0; i--) { o[i] = Number(v & 255n); v >>= 8n; } return o; };
+  const R = 0xe1n << 120n;
+  function gfmul(x, y) {
+    let z = 0n, v = y;
+    for (let i = 127n; i >= 0n; i--) { if ((x >> i) & 1n) z ^= v; v = v & 1n ? (v >> 1n) ^ R : v >> 1n; }
+    return z;
+  }
+  function ghash(h, aad, ct) {
+    let y = 0n;
+    const feed = (d) => { for (let i = 0; i < d.length; i += 16) { const blk = u8(16); blk.set(d.subarray(i, i + 16)); y = gfmul(y ^ big(blk), h); } };
+    feed(aad); feed(ct);
+    y = gfmul(y ^ ((BigInt(aad.length * 8) << 64n) | BigInt(ct.length * 8)), h);
+    return toBytes(y, 16);
+  }
+  function gcmDecrypt(enc, iv, data, tag, aad) {
+    if (!iv.length) fail("GCM IV(nonce)가 비어 있습니다.");
+    if (tag.length < 4 || tag.length > 16) fail("GCM 태그 길이는 4~16바이트여야 합니다.");
+    const h = big(enc(u8(16)));
+    const j0 = iv.length === 12 ? concat(iv, Uint8Array.of(0, 0, 0, 1)) : ghash(h, u8(0), iv);
+    const expect = xor(enc(j0), ghash(h, aad, data)).subarray(0, tag.length);
+    if (!ctEq(expect, tag)) fail("GCM 인증 실패: 키·IV·태그·AAD 중 하나가 맞지 않거나 데이터가 변조됐습니다.");
+    return xor(data, ctrStream(enc, inc(j0, 4), data.length, 4));
+  }
+  function ccmDecrypt(enc, iv, data, tag, aad) {
+    const n = iv.length, m = tag.length;
+    if (n < 7 || n > 13) fail(`CCM nonce는 7~13바이트여야 합니다 (현재 ${n}바이트).`);
+    if (![4, 6, 8, 10, 12, 14, 16].includes(m)) fail(`CCM 태그 길이는 4~16 사이 짝수여야 합니다 (현재 ${m}).`);
+    const q = 15 - n;
+    const a0 = concat(Uint8Array.of(q - 1), iv, u8(q));
+    const plain = xor(data, ctrStream(enc, inc(a0, q), data.length, q));
+    const flags = (aad.length ? 0x40 : 0) | (((m - 2) / 2) << 3) | (q - 1);
+    const lenB = u8(q);
+    let L = plain.length;
+    for (let i = q - 1; i >= 0; i--) { lenB[i] = L & 255; L = Math.floor(L / 256); }
+    const parts = [Uint8Array.of(flags), iv, lenB];
+    const pad16 = (d) => concat(d, u8((16 - (d.length % 16)) % 16));
+    if (aad.length) {
+      const la = aad.length;
+      const hdr = la < 0xff00 ? Uint8Array.of(la >> 8, la & 255) : Uint8Array.of(0xff, 0xfe, la >>> 24, (la >>> 16) & 255, (la >>> 8) & 255, la & 255);
+      parts.push(pad16(concat(hdr, aad)));
+    }
+    parts.push(pad16(plain));
+    const b = concat(...parts);
+    let mac = u8(16);
+    for (let i = 0; i < b.length; i += 16) mac = enc(xor(mac, b.subarray(i, i + 16)));
+    if (!ctEq(xor(mac.subarray(0, m), enc(a0).subarray(0, m)), tag)) fail("CCM 인증 실패: 키·nonce·태그·AAD 중 하나가 맞지 않거나 데이터가 변조됐습니다.");
+    return plain;
+  }
+  function kwUnwrap(dec, data, iv) {
+    if (data.length % 8 || data.length < 24) fail("Key Wrap 데이터는 24바이트 이상, 8의 배수여야 합니다.");
+    const n = data.length / 8 - 1;
+    let a = data.slice(0, 8);
+    const r = [];
+    for (let i = 0; i < n; i++) r.push(data.slice(8 * (i + 1), 8 * (i + 2)));
+    for (let j = 5; j >= 0; j--) {
+      for (let i = n; i >= 1; i--) {
+        const t = toBytes(BigInt(n * j + i), 8);
+        const b = dec(concat(xor(a, t), r[i - 1]));
+        a = b.slice(0, 8); r[i - 1] = b.slice(8);
+      }
+    }
+    if (!ctEq(a, iv.length ? iv : fromHex("a6a6a6a6a6a6a6a6"))) fail("Key Wrap 무결성 검사 실패: KEK가 틀렸거나 데이터가 변조됐습니다.");
+    return concat(...r);
+  }
+
+  function blockDecrypt(alg, key, iv, data, o) {
+    const c = makeBlock(alg, key), bs = c.bs, mode = o.mode;
+    if (["gcm", "ccm", "kw"].includes(mode) && bs !== 16) fail(`${mode.toUpperCase()} 모드는 128비트 블록 알고리즘에서만 쓸 수 있습니다.`);
+    if (mode === "gcm" || mode === "ccm") {
+      let tag = o.tag;
+      if (!tag) {
+        if (data.length < o.tagLen) fail(`암호문이 태그 길이(${o.tagLen})보다 짧습니다.`);
+        tag = data.subarray(data.length - o.tagLen); data = data.subarray(0, data.length - o.tagLen);
+      }
+      return mode === "gcm" ? gcmDecrypt(c.enc, iv, data, tag, o.aad) : ccmDecrypt(c.enc, iv, data, tag, o.aad);
+    }
+    if (mode === "kw") return kwUnwrap(c.dec, data, iv);
+    if (mode !== "ecb" && iv.length !== bs) fail(`${alg.toUpperCase()}-${mode.toUpperCase()} IV는 ${bs}바이트여야 합니다 (현재 ${iv.length}바이트).`);
+    if (mode === "ecb" || mode === "cbc") {
+      if (data.length % bs) fail(`암호문 길이(${data.length})가 블록 크기 ${bs}의 배수가 아닙니다. 인코딩이나 모드를 확인하세요.`);
+      const out = u8(data.length);
+      let prev = iv;
+      for (let i = 0; i < data.length; i += bs) {
+        const blk = data.subarray(i, i + bs);
+        const p = c.dec(blk);
+        out.set(mode === "cbc" ? xor(p, prev) : p, i);
+        prev = blk;
+      }
+      return unpad(out, o.padding, bs);
+    }
+    if (mode === "ctr") return xor(data, ctrStream(c.enc, iv, data.length, bs));
+    if (mode === "ofb") {
+      const ks = u8(Math.ceil(data.length / bs) * bs);
+      let s = iv;
+      for (let i = 0; i < ks.length; i += bs) { s = c.enc(s); ks.set(s, i); }
+      return xor(data, ks);
+    }
+    if (mode === "cfb") {
+      const out = u8(data.length);
+      let reg = iv;
+      for (let i = 0; i < data.length; i += bs) {
+        const blk = data.subarray(i, i + bs);
+        out.set(xor(blk, c.enc(reg)), i);
+        reg = blk.length === bs ? blk : reg;
+      }
+      return out;
+    }
+    if (mode === "cfb8") {
+      const out = u8(data.length);
+      let reg = iv.slice();
+      for (let i = 0; i < data.length; i++) {
+        out[i] = data[i] ^ c.enc(reg)[0];
+        reg = concat(reg.subarray(1), Uint8Array.of(data[i]));
+      }
+      return out;
+    }
+    fail(`지원하지 않는 모드: ${mode}`);
+  }
+
+  // ============================================================ ChaCha20 / Poly1305 / RC4
+  function chachaBlock(key, tail16, rounds = 20, raw = false) {
+    const s = new Uint32Array(16);
+    s[0] = 0x61707865; s[1] = 0x3320646e; s[2] = 0x79622d32; s[3] = 0x6b206574;
+    const dv = new DataView(key.buffer, key.byteOffset, 32), tv = new DataView(tail16.buffer, tail16.byteOffset, 16);
+    for (let i = 0; i < 8; i++) s[4 + i] = dv.getUint32(4 * i, true);
+    for (let i = 0; i < 4; i++) s[12 + i] = tv.getUint32(4 * i, true);
+    const x = s.slice();
+    const qr = (a, b, c, d) => {
+      x[a] += x[b]; x[d] = rotl32(x[d] ^ x[a], 16);
+      x[c] += x[d]; x[b] = rotl32(x[b] ^ x[c], 12);
+      x[a] += x[b]; x[d] = rotl32(x[d] ^ x[a], 8);
+      x[c] += x[d]; x[b] = rotl32(x[b] ^ x[c], 7);
+    };
+    for (let i = 0; i < rounds; i += 2) {
+      qr(0, 4, 8, 12); qr(1, 5, 9, 13); qr(2, 6, 10, 14); qr(3, 7, 11, 15);
+      qr(0, 5, 10, 15); qr(1, 6, 11, 12); qr(2, 7, 8, 13); qr(3, 4, 9, 14);
+    }
+    if (!raw) for (let i = 0; i < 16; i++) x[i] += s[i];
+    const out = u8(64), ov = new DataView(out.buffer);
+    for (let i = 0; i < 16; i++) ov.setUint32(4 * i, x[i], true);
+    return out;
+  }
+  function hchacha(key, n16) {
+    const b = chachaBlock(key, n16, 20, true);
+    return concat(b.subarray(0, 16), b.subarray(48, 64));
+  }
+  // tail16 = 카운터+nonce 16바이트. 카운터는 처음 4바이트(LE) 또는 8바이트(8바이트 nonce)
+  function chachaXor(key, tail16, data, ctrBytes) {
+    const out = u8(data.length);
+    let t = tail16.slice();
+    for (let o = 0; o < data.length; o += 64) {
+      const ks = chachaBlock(key, t);
+      for (let i = 0; i < 64 && o + i < data.length; i++) out[o + i] = data[o + i] ^ ks[i];
+      for (let i = 0; i < ctrBytes; i++) { t[i] = (t[i] + 1) & 255; if (t[i]) break; }
+    }
+    return out;
+  }
+  function poly1305(key, msg) {
+    const le = (b) => { let v = 0n; for (let i = b.length - 1; i >= 0; i--) v = (v << 8n) | BigInt(b[i]); return v; };
+    const r = le(key.subarray(0, 16)) & 0x0ffffffc0ffffffc0ffffffc0fffffffn, s = le(key.subarray(16, 32));
+    const p = (1n << 130n) - 5n;
+    let acc = 0n;
+    for (let i = 0; i < msg.length; i += 16) {
+      const blk = msg.subarray(i, i + 16);
+      acc = ((acc + le(blk) + (1n << BigInt(8 * blk.length))) * r) % p;
+    }
+    acc = (acc + s) & ((1n << 128n) - 1n);
+    const o = u8(16);
+    for (let i = 0; i < 16; i++) { o[i] = Number(acc & 255n); acc >>= 8n; }
+    return o;
+  }
+  function chachaPolyDecrypt(key, nonce12, data, tag, aad) {
+    const tail = (c) => concat(Uint8Array.of(c, 0, 0, 0), nonce12);
+    const polyKey = chachaBlock(key, tail(0)).subarray(0, 32);
+    const pad16 = (d) => u8((16 - (d.length % 16)) % 16);
+    const lens = u8(16), lv = new DataView(lens.buffer);
+    lv.setUint32(0, aad.length, true); lv.setUint32(8, data.length, true);
+    const mac = poly1305(polyKey, concat(aad, pad16(aad), data, pad16(data), lens));
+    if (!ctEq(mac, tag)) fail("Poly1305 인증 실패: 키·nonce·태그·AAD 중 하나가 맞지 않거나 데이터가 변조됐습니다.");
+    return chachaXor(key, tail(1), data, 4);
+  }
+  function rc4(key, data) {
+    if (key.length < 1 || key.length > 256) fail("RC4 키는 1~256바이트여야 합니다.");
+    const S = u8(256).map((_, i) => i);
+    for (let i = 0, j = 0; i < 256; i++) { j = (j + S[i] + key[i % key.length]) & 255; [S[i], S[j]] = [S[j], S[i]]; }
+    const out = u8(data.length);
+    for (let k = 0, i = 0, j = 0; k < data.length; k++) {
+      i = (i + 1) & 255; j = (j + S[i]) & 255; [S[i], S[j]] = [S[j], S[i]];
+      out[k] = data[k] ^ S[(S[i] + S[j]) & 255];
+    }
+    return out;
+  }
+  function streamDecrypt(alg, key, iv, data, o) {
+    if (alg === "rc4") return rc4(key, data);
+    if (key.length !== 32) fail(`ChaCha20 계열 키는 32바이트여야 합니다 (현재 ${key.length}바이트).`);
+    if (alg === "chacha20") {
+      const c = o.counter || 0;
+      if (iv.length === 16) return chachaXor(key, iv, data, 4);
+      if (iv.length === 12) return chachaXor(key, concat(toBytes(BigInt(c), 4).reverse(), iv), data, 4);
+      if (iv.length === 8) return chachaXor(key, concat(toBytes(BigInt(c), 8).reverse(), iv), data, 8);
+      fail("ChaCha20 nonce는 8, 12, 16바이트 중 하나여야 합니다.");
+    }
+    let tag = o.tag;
+    if (!tag) {
+      if (data.length < 16) fail("암호문이 Poly1305 태그(16바이트)보다 짧습니다.");
+      tag = data.subarray(data.length - 16); data = data.subarray(0, data.length - 16);
+    }
+    if (tag.length !== 16) fail("Poly1305 태그는 16바이트여야 합니다.");
+    if (alg === "xchacha20-poly1305") {
+      if (iv.length !== 24) fail(`XChaCha20 nonce는 24바이트여야 합니다 (현재 ${iv.length}바이트).`);
+      return chachaPolyDecrypt(hchacha(key, iv.subarray(0, 16)), concat(u8(4), iv.subarray(16)), data, tag, o.aad);
+    }
+    if (iv.length !== 12) fail(`ChaCha20-Poly1305 nonce는 12바이트여야 합니다 (현재 ${iv.length}바이트).`);
+    return chachaPolyDecrypt(key, iv, data, tag, o.aad);
+  }
+
+  /**
+   * 대칭 복호화.
+   * opts: { mode, padding, tag, aad, tagLen, counter }  (바이트 값은 Uint8Array)
+   */
+  function symDecrypt(alg, key, iv, data, opts = {}) {
+    const o = { mode: "cbc", padding: "pkcs7", tag: null, aad: u8(0), tagLen: 16, counter: 0, ...opts };
+    if (!o.aad) o.aad = u8(0);
+    alg = alg.toLowerCase();
+    iv = iv || u8(0);
+    if (alg in STREAM_CIPHERS) return streamDecrypt(alg, key, iv, data, o);
+    return blockDecrypt(alg, key, iv, data, o);
+  }
+
+  // ============================================================ ASN.1 / 개인키
+  function derRead(buf, pos = 0) {
+    const tag = buf[pos];
+    let len = buf[pos + 1], off = pos + 2;
+    if (len & 0x80) {
+      const n = len & 0x7f;
+      len = 0;
+      for (let i = 0; i < n; i++) len = len * 256 + buf[off + i];
+      off += n;
+    }
+    if (off + len > buf.length) fail("개인키 DER 구조가 올바르지 않습니다.");
+    return { tag, start: off, end: off + len, body: buf.subarray(off, off + len), next: off + len };
+  }
+  // derRead가 원본 버퍼 기준 오프셋을 쓰도록 래핑
+  function parseDer(buf) {
+    const read = (pos) => {
+      const n = derRead(buf, pos);
+      n.children = () => { const out = []; let p = n.start; while (p < n.end) { const c = read(p); out.push(c); p = c.next; } return out; };
+      return n;
+    };
+    return read(0);
+  }
+  const oidStr = (b) => {
+    const parts = [Math.floor(b[0] / 40), b[0] % 40];
+    let v = 0;
+    for (let i = 1; i < b.length; i++) { v = v * 128 + (b[i] & 0x7f); if (!(b[i] & 0x80)) { parts.push(v); v = 0; } }
+    return parts.join(".");
+  };
+  const OID = {
+    rsa: "1.2.840.113549.1.1.1", pbes2: "1.2.840.113549.1.5.13", pbkdf2: "1.2.840.113549.1.5.12",
+    hmacSha1: "1.2.840.113549.2.7", hmacSha224: "1.2.840.113549.2.8", hmacSha256: "1.2.840.113549.2.9", hmacSha384: "1.2.840.113549.2.10", hmacSha512: "1.2.840.113549.2.11",
+    aes128cbc: "2.16.840.1.101.3.4.1.2", aes192cbc: "2.16.840.1.101.3.4.1.22", aes256cbc: "2.16.840.1.101.3.4.1.42", desEde3cbc: "1.2.840.113549.3.7",
+  };
+  function pemToDer(text) {
+    const t = text.trim();
+    if (/Proc-Type:\s*4,ENCRYPTED/i.test(t)) fail("구형 OpenSSL 암호화 PEM(Proc-Type: 4,ENCRYPTED)은 HTML 버전에서 지원하지 않습니다. 'openssl pkcs8 -topk8'로 변환하거나 CLI를 쓰세요.");
+    const m = t.match(/-----BEGIN ([A-Z ]+)-----([\s\S]*?)-----END \1-----/);
+    if (m) return { label: m[1], der: fromB64(m[2].replace(/\s+/g, "")) };
+    try { return { label: null, der: decode(t, "auto", "개인키") }; } catch (e) { fail("개인키 형식을 인식할 수 없습니다. PEM(-----BEGIN ... KEY-----) 또는 DER(base64/hex)을 넣어주세요."); }
+  }
+  // ============================================================ 해시 (WebCrypto가 없을 때를 위한 순수 JS 구현)
+  // file:// 외 http:// 등 보안 컨텍스트가 아닌 곳에서는 crypto.subtle이 없으므로 직접 계산합니다.
+  function mdPad(msg, lenBytes) {
+    const bl = lenBytes === 8 ? 64 : 128;
+    const total = Math.ceil((msg.length + 1 + lenBytes) / bl) * bl;
+    const p = u8(total);
+    p.set(msg); p[msg.length] = 0x80;
+    let bits = BigInt(msg.length) * 8n;
+    for (let i = total - 1; i >= total - lenBytes; i--) { p[i] = Number(bits & 255n); bits >>= 8n; }
+    return p;
+  }
+  const be32 = (p, o) => ((p[o] << 24) | (p[o + 1] << 16) | (p[o + 2] << 8) | p[o + 3]) >>> 0;
+  const out32 = (words) => { const o = u8(words.length * 4); words.forEach((w, i) => { o[4 * i] = w >>> 24; o[4 * i + 1] = (w >>> 16) & 255; o[4 * i + 2] = (w >>> 8) & 255; o[4 * i + 3] = w & 255; }); return o; };
+  function sha1(msg) {
+    const p = mdPad(msg, 8), h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0], w = new Uint32Array(80);
+    for (let o = 0; o < p.length; o += 64) {
+      for (let i = 0; i < 16; i++) w[i] = be32(p, o + 4 * i);
+      for (let i = 16; i < 80; i++) w[i] = rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+      let [a, b, c, d, e] = h;
+      for (let i = 0; i < 80; i++) {
+        const f = i < 20 ? (b & c) | (~b & d) : i < 40 ? b ^ c ^ d : i < 60 ? (b & c) | (b & d) | (c & d) : b ^ c ^ d;
+        const k = i < 20 ? 0x5a827999 : i < 40 ? 0x6ed9eba1 : i < 60 ? 0x8f1bbcdc : 0xca62c1d6;
+        const t = (rotl32(a, 5) + f + e + k + w[i]) >>> 0;
+        e = d; d = c; c = rotl32(b, 30); b = a; a = t;
+      }
+      h[0] = (h[0] + a) >>> 0; h[1] = (h[1] + b) >>> 0; h[2] = (h[2] + c) >>> 0; h[3] = (h[3] + d) >>> 0; h[4] = (h[4] + e) >>> 0;
+    }
+    return out32(h);
+  }
+  const K256 = new Uint32Array([0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]);
+  function sha256(msg) {
+    const p = mdPad(msg, 8), h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19], w = new Uint32Array(64);
+    const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) >>> 0;
+    for (let o = 0; o < p.length; o += 64) {
+      for (let i = 0; i < 16; i++) w[i] = be32(p, o + 4 * i);
+      for (let i = 16; i < 64; i++) {
+        const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3), s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+      let [a, b, c, d, e, f, g, hh] = h;
+      for (let i = 0; i < 64; i++) {
+        const t1 = (hh + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K256[i] + w[i]) >>> 0;
+        const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+        hh = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      [a, b, c, d, e, f, g, hh].forEach((v, i) => { h[i] = (h[i] + v) >>> 0; });
+    }
+    return out32(h);
+  }
+  // SHA-512/384: K 상수는 소수 1~80번째의 세제곱근 소수부 → 직접 계산 (표 오기 방지)
+  let K512 = null;
+  function k512() {
+    if (K512) return K512;
+    const primes = [];
+    for (let n = 2; primes.length < 80; n++) if (primes.every((q) => n % q)) primes.push(n);
+    const root = (n, k, bits) => { // floor(n^(1/k) * 2^bits)
+      const N = BigInt(n) << BigInt(k * bits);
+      let x = 1n << BigInt(Math.ceil((N.toString(2).length) / k));
+      for (;;) { const y = ((BigInt(k - 1) * x) + N / (x ** BigInt(k - 1))) / BigInt(k); if (y >= x) break; x = y; }
+      while ((x + 1n) ** BigInt(k) <= N) x++;
+      return x;
+    };
+    const M = (1n << 64n) - 1n;
+    K512 = primes.map((q) => root(q, 3, 64) & M);
+    K512.H512 = primes.slice(0, 8).map((q) => root(q, 2, 64) & M);
+    K512.H384 = primes.slice(8, 16).map((q) => root(q, 2, 64) & M);
+    return K512;
+  }
+  function sha512(msg, is384 = false) {
+    const K = k512(), M = (1n << 64n) - 1n;
+    const rotr = (x, n) => ((x >> BigInt(n)) | (x << BigInt(64 - n))) & M;
+    const p = mdPad(msg, 16), h = (is384 ? K.H384 : K.H512).slice(), w = new Array(80);
+    for (let o = 0; o < p.length; o += 128) {
+      for (let i = 0; i < 16; i++) w[i] = big(p.subarray(o + 8 * i, o + 8 * i + 8));
+      for (let i = 16; i < 80; i++) {
+        const s0 = rotr(w[i - 15], 1) ^ rotr(w[i - 15], 8) ^ (w[i - 15] >> 7n), s1 = rotr(w[i - 2], 19) ^ rotr(w[i - 2], 61) ^ (w[i - 2] >> 6n);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & M;
+      }
+      let [a, b, c, d, e, f, g, hh] = h;
+      for (let i = 0; i < 80; i++) {
+        const t1 = (hh + (rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41)) + ((e & f) ^ (~e & M & g)) + K[i] + w[i]) & M;
+        const t2 = ((rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39)) + ((a & b) ^ (a & c) ^ (b & c))) & M;
+        hh = g; g = f; f = e; e = (d + t1) & M; d = c; c = b; b = a; a = (t1 + t2) & M;
+      }
+      [a, b, c, d, e, f, g, hh].forEach((v, i) => { h[i] = (h[i] + v) & M; });
+    }
+    return concat(...h.slice(0, is384 ? 6 : 8).map((v) => toBytes(v, 8)));
+  }
+  // MD5 (RFC 1321): EVP_BytesToKey(OpenSSL enc 구버전 기본·CryptoJS)에만 사용. WebCrypto에는 MD5가 없습니다.
+  const MD5_S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+  const MD5_K = new Uint32Array(64).map((_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296));
+  function md5(msg) {
+    const total = Math.ceil((msg.length + 9) / 64) * 64, p = u8(total);
+    p.set(msg); p[msg.length] = 0x80;
+    let bits = BigInt(msg.length) * 8n;
+    for (let i = total - 8; i < total; i++) { p[i] = Number(bits & 255n); bits >>= 8n; }
+    const h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476], M = new Uint32Array(16);
+    for (let o = 0; o < total; o += 64) {
+      for (let i = 0; i < 16; i++) M[i] = (p[o + 4 * i] | (p[o + 4 * i + 1] << 8) | (p[o + 4 * i + 2] << 16) | (p[o + 4 * i + 3] << 24)) >>> 0;
+      let [a, b, c, d] = h;
+      for (let i = 0; i < 64; i++) {
+        let f, g;
+        if (i < 16) { f = (b & c) | (~b & d); g = i; }
+        else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) % 16; }
+        else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) % 16; }
+        else { f = c ^ (b | ~d); g = (7 * i) % 16; }
+        f = (f + a + MD5_K[i] + M[g]) >>> 0;
+        a = d; d = c; c = b;
+        b = (b + rotl32(f, MD5_S[(i >> 4) * 4 + (i & 3)])) >>> 0;
+      }
+      h[0] = (h[0] + a) >>> 0; h[1] = (h[1] + b) >>> 0; h[2] = (h[2] + c) >>> 0; h[3] = (h[3] + d) >>> 0;
+    }
+    const out = u8(16);
+    h.forEach((w, i) => { out[4 * i] = w & 255; out[4 * i + 1] = (w >>> 8) & 255; out[4 * i + 2] = (w >>> 16) & 255; out[4 * i + 3] = w >>> 24; });
+    return out;
+  }
+  const HASHES = {
+    MD5: { fn: md5, block: 64 }, "SHA-1": { fn: sha1, block: 64 }, "SHA-256": { fn: sha256, block: 64 },
+    "SHA-384": { fn: (m) => sha512(m, true), block: 128 }, "SHA-512": { fn: (m) => sha512(m), block: 128 },
+  };
+  const getSubtle = () => {
+    const c = typeof globalThis !== "undefined" ? globalThis.crypto : null;
+    return c && c.subtle && (typeof isSecureContext === "undefined" || isSecureContext) ? c.subtle : null;
+  };
+  async function digest(name, data) {
+    const s = getSubtle();
+    if (s) { try { return new Uint8Array(await s.digest(name, data)); } catch (e) { /* 순수 JS로 */ } }
+    return HASHES[name].fn(data);
+  }
+  function hmacJs(name, key, msg) {
+    const { fn, block } = HASHES[name];
+    if (key.length > block) key = fn(key);
+    const k = u8(block); k.set(key);
+    const ipad = k.map((x) => x ^ 0x36), opad = k.map((x) => x ^ 0x5c);
+    return fn(concat(opad, fn(concat(ipad, msg))));
+  }
+  async function pbkdf2(name, pass, salt, iter, len) {
+    const s = getSubtle();
+    if (s) {
+      try {
+        const base = await s.importKey("raw", pass, "PBKDF2", false, ["deriveBits"]);
+        return new Uint8Array(await s.deriveBits({ name: "PBKDF2", salt, iterations: iter, hash: name }, base, 8 * len));
+      } catch (e) { /* 순수 JS로 */ }
+    }
+    const parts = [];
+    for (let i = 1, got = 0; got < len; i++) {
+      let u = hmacJs(name, pass, concat(salt, Uint8Array.of(i >>> 24, (i >>> 16) & 255, (i >>> 8) & 255, i & 255)));
+      const t = u.slice();
+      for (let j = 1; j < iter; j++) { u = hmacJs(name, pass, u); for (let x = 0; x < t.length; x++) t[x] ^= u[x]; }
+      parts.push(t); got += t.length;
+    }
+    return concat(...parts).subarray(0, len);
+  }
+  async function decryptPkcs8(der, passphrase) {
+    const root = parseDer(der).children();
+    const algId = root[0].children();
+    if (oidStr(algId[0].body) !== OID.pbes2) fail("PBES2 이외의 암호화된 개인키 형식은 지원하지 않습니다. CLI 버전을 쓰세요.");
+    const [kdf, enc] = algId[1].children();
+    const kdfP = kdf.children();
+    if (oidStr(kdfP[0].body) !== OID.pbkdf2) fail("PBKDF2 이외의 KDF는 지원하지 않습니다.");
+    const kp = kdfP[1].children();
+    const salt = kp[0].body;
+    const iter = kp[1].body.reduce((a, x) => a * 256 + x, 0);
+    let prf = "SHA-1", keyLenField = null;
+    for (const n of kp.slice(2)) {
+      if (n.tag === 0x02) keyLenField = n.body.reduce((a, x) => a * 256 + x, 0);
+      if (n.tag === 0x30) {
+        const o = oidStr(n.children()[0].body);
+        prf = { [OID.hmacSha1]: "SHA-1", [OID.hmacSha256]: "SHA-256", [OID.hmacSha384]: "SHA-384", [OID.hmacSha512]: "SHA-512" }[o] || fail(`지원하지 않는 PRF: ${o}`);
+      }
+    }
+    const encP = enc.children();
+    const encOid = oidStr(encP[0].body), iv = encP[1].body;
+    const cipher = { [OID.aes128cbc]: ["aes", 16], [OID.aes192cbc]: ["aes", 24], [OID.aes256cbc]: ["aes", 32], [OID.desEde3cbc]: ["3des", 24] }[encOid];
+    if (!cipher) fail(`지원하지 않는 개인키 암호화 알고리즘: ${encOid}`);
+    const dk = await pbkdf2(prf, utf8(passphrase), salt, iter, keyLenField || cipher[1]);
+    try {
+      return symDecrypt(cipher[0], dk, iv, root[1].body, { mode: "cbc" });
+    } catch (e) {
+      fail("개인키 패스프레이즈가 틀렸습니다.");
+    }
+  }
+  /** PEM/DER → { n, e, d, p, q, dp, dq, qi, k } (BigInt) */
+  async function loadPrivateKey(text, passphrase = "") {
+    let { label, der } = pemToDer(text);
+    if (label === "ENCRYPTED PRIVATE KEY") {
+      if (!passphrase) fail("암호로 보호된 개인키입니다. 패스프레이즈를 입력하세요.");
+      der = await decryptPkcs8(der, passphrase);
+      label = "PRIVATE KEY";
+    }
+    let seq = parseDer(der).children();
+    // PKCS#8이면 안쪽 PKCS#1 꺼내기
+    if (seq.length >= 3 && seq[1].tag === 0x30 && seq[2].tag === 0x04) {
+      const oid = oidStr(seq[1].children()[0].body);
+      if (oid !== OID.rsa) fail(`RSA 개인키가 아닙니다 (알고리즘 OID ${oid}).`);
+      seq = parseDer(seq[2].body).children();
+    }
+    if (seq.length < 9) fail("RSA 개인키 구조를 읽을 수 없습니다.");
+    const int = (n) => big(n.body);
+    const [, n, e, d, p, q, dp, dq, qi] = seq.map(int);
+    return { n, e, d, p, q, dp, dq, qi, k: Math.ceil(n.toString(16).length / 2) };
+  }
+  const modpow = (b, e, m) => { let r = 1n; b %= m; while (e > 0n) { if (e & 1n) r = (r * b) % m; e >>= 1n; b = (b * b) % m; } return r; };
+  const HASH = { "oaep-sha1": ["SHA-1", 20], "oaep-sha256": ["SHA-256", 32], "oaep-sha384": ["SHA-384", 48], "oaep-sha512": ["SHA-512", 64] };
+  async function mgf1(seed, len, hash) {
+    const parts = [];
+    for (let c = 0, got = 0; got < len; c++) {
+      const h = await digest(hash, concat(seed, Uint8Array.of(c >>> 24, (c >>> 16) & 255, (c >>> 8) & 255, c & 255)));
+      parts.push(h); got += h.length;
+    }
+    return concat(...parts).subarray(0, len);
+  }
+  async function rsaDecrypt(key, data, scheme = "oaep-sha256") {
+    if (data.length !== key.k) fail(`RSA 암호문 길이(${data.length})가 키 길이(${key.k}바이트)와 다릅니다. 인코딩이나 키를 확인하세요.`);
+    const c = big(data);
+    if (c >= key.n) fail("RSA 암호문 값이 모듈러스보다 큽니다. 키가 맞지 않습니다.");
+    // CRT
+    const m1 = modpow(c, key.dp, key.p), m2 = modpow(c, key.dq, key.q);
+    const h = (key.qi * ((m1 - m2 + key.p) % key.p)) % key.p;
+    const em = toBytes(m2 + h * key.q, key.k);
+    const err = () => fail(`RSA 복호화 실패(${scheme}): 개인키나 패딩 방식이 맞지 않습니다.`);
+    if (scheme === "pkcs1v15") {
+      if (em[0] !== 0 || em[1] !== 2) err();
+      let i = 2;
+      while (i < em.length && em[i] !== 0) i++;
+      if (i >= em.length || i < 10) err();
+      return em.slice(i + 1);
+    }
+    const [hash, hLen] = HASH[scheme] || fail(`알 수 없는 RSA 패딩: ${scheme}`);
+    if (em[0] !== 0) err();
+    const mSeed = em.subarray(1, 1 + hLen), mDB = em.subarray(1 + hLen);
+    const seed = xor(mSeed, await mgf1(mDB, hLen, hash));
+    const db = xor(mDB, await mgf1(seed, mDB.length, hash));
+    const lHash = await digest(hash, u8(0));
+    if (!ctEq(db.subarray(0, hLen), lHash)) err();
+    let i = hLen;
+    while (i < db.length && db[i] === 0) i++;
+    if (i >= db.length || db[i] !== 1) err();
+    return db.slice(i + 1);
+  }
+
+  // ============================================================ 비밀번호 기반 (솔트 + KDF)
+  const KDFS = { evp: "EVP_BytesToKey (openssl enc 기본 · CryptoJS)", pbkdf2: "PBKDF2", scrypt: "scrypt" };
+  const KDF_HASHES = { md5: "MD5", sha1: "SHA-1", sha256: "SHA-256", sha384: "SHA-384", sha512: "SHA-512" };
+  const DEFAULT_KEY_LEN = { aes: 32, aria: 32, camellia: 32, seed: 16, sm4: 16, "3des": 24, des: 8, blowfish: 16, idea: 16,
+    chacha20: 32, "chacha20-poly1305": 32, "xchacha20-poly1305": 32, rc4: 16 };
+  const SALTED = utf8("Salted__");
+
+  /** IV를 직접 주지 않았을 때 KDF 출력에서 떼어낼 IV 길이 (OpenSSL enc 규칙) */
+  function derivedIvLen(alg, mode) {
+    if (alg in STREAM_CIPHERS) return { chacha20: 16, "chacha20-poly1305": 12, "xchacha20-poly1305": 24, rc4: 0 }[alg];
+    if (mode === "ecb" || mode === "kw") return 0;
+    if (mode === "gcm" || mode === "ccm") return 12;
+    return BLOCK_CIPHERS[alg].bs;
+  }
+  /** "Salted__" 헤더가 있으면 { salt, body }, 없으면 { salt: null, body } */
+  function splitSalted(data) {
+    if (data.length >= 8 && ctEq(data.subarray(0, 8), SALTED)) {
+      if (data.length < 16) fail("Salted__ 헤더 뒤에 8바이트 솔트가 없습니다. 데이터가 잘렸는지 확인하세요.");
+      return { salt: data.slice(8, 16), body: data.subarray(16) };
+    }
+    return { salt: null, body: data };
+  }
+  function evpBytesToKey(pass, salt, n, hash, iter) {
+    const fn = HASHES[KDF_HASHES[hash]].fn, parts = [];
+    let prev = u8(0), got = 0;
+    while (got < n) {
+      prev = fn(concat(prev, pass, salt));
+      for (let i = 1; i < iter; i++) prev = fn(prev);
+      parts.push(prev); got += prev.length;
+    }
+    return concat(...parts).subarray(0, n);
+  }
+  // scrypt (RFC 7914)
+  function salsa8(B) {
+    const x = B.slice(), R = (a, b) => (a << b) | (a >>> (32 - b));
+    for (let i = 0; i < 8; i += 2) {
+      x[4] ^= R(x[0] + x[12], 7); x[8] ^= R(x[4] + x[0], 9); x[12] ^= R(x[8] + x[4], 13); x[0] ^= R(x[12] + x[8], 18);
+      x[9] ^= R(x[5] + x[1], 7); x[13] ^= R(x[9] + x[5], 9); x[1] ^= R(x[13] + x[9], 13); x[5] ^= R(x[1] + x[13], 18);
+      x[14] ^= R(x[10] + x[6], 7); x[2] ^= R(x[14] + x[10], 9); x[6] ^= R(x[2] + x[14], 13); x[10] ^= R(x[6] + x[2], 18);
+      x[3] ^= R(x[15] + x[11], 7); x[7] ^= R(x[3] + x[15], 9); x[11] ^= R(x[7] + x[3], 13); x[15] ^= R(x[11] + x[7], 18);
+      x[1] ^= R(x[0] + x[3], 7); x[2] ^= R(x[1] + x[0], 9); x[3] ^= R(x[2] + x[1], 13); x[0] ^= R(x[3] + x[2], 18);
+      x[6] ^= R(x[5] + x[4], 7); x[7] ^= R(x[6] + x[5], 9); x[4] ^= R(x[7] + x[6], 13); x[5] ^= R(x[4] + x[7], 18);
+      x[11] ^= R(x[10] + x[9], 7); x[8] ^= R(x[11] + x[10], 9); x[9] ^= R(x[8] + x[11], 13); x[10] ^= R(x[9] + x[8], 18);
+      x[12] ^= R(x[15] + x[14], 7); x[13] ^= R(x[12] + x[15], 9); x[14] ^= R(x[13] + x[12], 13); x[15] ^= R(x[14] + x[13], 18);
+    }
+    for (let i = 0; i < 16; i++) B[i] = (B[i] + x[i]) >>> 0;
+  }
+  function blockMix(B, Y, r) {
+    const X = B.slice(32 * r - 16, 32 * r);
+    for (let i = 0; i < 2 * r; i++) {
+      for (let j = 0; j < 16; j++) X[j] ^= B[16 * i + j];
+      salsa8(X);
+      Y.set(X, (i % 2 === 0 ? i / 2 : r + (i - 1) / 2) * 16);
+    }
+  }
+  function scrypt(pass, salt, N, r, p, len) {
+    if (N < 2 || (N & (N - 1)) !== 0) fail("scrypt N은 2의 거듭제곱이어야 합니다 (예: 16384).");
+    const mem = 128 * r * N;
+    if (mem > 512 * 1024 * 1024) fail(`scrypt 메모리 요구량이 ${Math.round(mem / 1048576)}MB라 브라우저에서 처리하기 어렵습니다. CLI 버전을 쓰세요.`);
+    const sha = "SHA-256", h1 = (P, S, n) => {   // PBKDF2-HMAC-SHA256, 1회 반복 (동기)
+      const parts = [];
+      for (let i = 1, got = 0; got < n; i++) { const t = hmacJs(sha, P, concat(S, Uint8Array.of(i >>> 24, (i >>> 16) & 255, (i >>> 8) & 255, i & 255))); parts.push(t); got += t.length; }
+      return concat(...parts).subarray(0, n);
+    };
+    const Bb = h1(pass, salt, p * 128 * r), words = 32 * r;
+    const B = new Uint32Array(p * words);
+    for (let i = 0; i < B.length; i++) B[i] = (Bb[4 * i] | (Bb[4 * i + 1] << 8) | (Bb[4 * i + 2] << 16) | (Bb[4 * i + 3] << 24)) >>> 0;
+    const V = new Uint32Array(N * words), X = new Uint32Array(words), Y = new Uint32Array(words);
+    for (let k = 0; k < p; k++) {
+      X.set(B.subarray(k * words, (k + 1) * words));
+      for (let i = 0; i < N; i++) { V.set(X, i * words); blockMix(X, Y, r); X.set(Y); }
+      for (let i = 0; i < N; i++) {
+        const j = X[(2 * r - 1) * 16] & (N - 1);
+        for (let t = 0; t < words; t++) X[t] ^= V[j * words + t];
+        blockMix(X, Y, r); X.set(Y);
+      }
+      B.set(X, k * words);
+    }
+    const out = u8(B.length * 4);
+    for (let i = 0; i < B.length; i++) { out[4 * i] = B[i] & 255; out[4 * i + 1] = (B[i] >>> 8) & 255; out[4 * i + 2] = (B[i] >>> 16) & 255; out[4 * i + 3] = B[i] >>> 24; }
+    return h1(pass, out, len);
+  }
+  async function kdfDerive(pass, salt, n, kdf, hash, iter, sp = {}) {
+    if (!(iter >= 1)) fail("반복 횟수는 1 이상이어야 합니다.");
+    if (!KDF_HASHES[hash]) fail(`알 수 없는 해시: ${hash}`);
+    if (kdf === "evp") return evpBytesToKey(pass, salt, n, hash, iter);
+    if (kdf === "pbkdf2") return pbkdf2(KDF_HASHES[hash], pass, salt, iter, n);
+    if (kdf === "scrypt") return scrypt(pass, salt, sp.N || 16384, sp.r || 8, sp.p || 1, n);
+    fail(`알 수 없는 KDF: ${kdf}`);
+  }
+
+  /**
+   * 비밀번호로 키(와 IV)를 유도해 복호화.
+   * opts: { salt, kdf, hash, iterations, keyLen, iv, mode, padding, tag, aad, tagLen, counter, scryptN, scryptR, scryptP }
+   * 반환: { plain, info: { salt, saltSource, key, iv, ivSource, kdf, hash, iterations } }
+   */
+  async function passwordDecrypt(alg, password, data, opts = {}) {
+    alg = alg.toLowerCase();
+    if (!(alg in DEFAULT_KEY_LEN)) fail(`알 수 없는 알고리즘: ${alg}`);
+    const kdf = opts.kdf || "evp", mode = (opts.mode || "cbc").toLowerCase();
+    const hash = opts.hash || (kdf === "evp" ? "md5" : "sha256");
+    const iterations = opts.iterations || (kdf === "evp" ? 1 : 10000);
+    let { salt, body } = splitSalted(data), saltSource;
+    if (salt) {
+      if (opts.salt && opts.salt.length && !ctEq(opts.salt, salt)) fail(`입력한 솔트(${toHex(opts.salt)})와 암호문 헤더의 솔트(${toHex(salt)})가 다릅니다.`);
+      saltSource = "Salted__ 헤더";
+    } else if (opts.salt && opts.salt.length) { salt = opts.salt; saltSource = "직접 입력"; }
+    else { salt = u8(0); saltSource = "없음 (openssl -nosalt)"; }
+    const keyLen = opts.keyLen || DEFAULT_KEY_LEN[alg];
+    const givenIv = opts.iv && opts.iv.length ? opts.iv : null;
+    const ivLen = givenIv ? 0 : derivedIvLen(alg, mode);
+    const material = await kdfDerive(password, salt, keyLen + ivLen, kdf, hash, iterations, { N: opts.scryptN, r: opts.scryptR, p: opts.scryptP });
+    const key = material.slice(0, keyLen), iv = givenIv || material.slice(keyLen);
+    const info = { salt, saltSource, key, iv, ivSource: givenIv ? "직접 입력" : "KDF 유도", kdf, hash, iterations };
+    try {
+      const plain = symDecrypt(alg, key, iv, body, { ...opts, mode });
+      return { plain, info };
+    } catch (e) {
+      if (e instanceof DecryptError && /패딩|인증/.test(e.message)) {
+        const err = new DecryptError(`${e.message} 비밀번호, KDF, 해시(OpenSSL 1.1 이상 enc 기본은 SHA-256, CryptoJS·OpenSSL 1.0은 MD5), 반복 횟수, 키 길이를 확인하세요.`);
+        err.info = info;
+        throw err;
+      }
+      throw e;
+    }
+  }
+
+  return {
+    DecryptError, BLOCK_CIPHERS, STREAM_CIPHERS, MODES, PADDINGS, RSA_PADDINGS: ["oaep-sha1", "oaep-sha256", "oaep-sha384", "oaep-sha512", "pkcs1v15"],
+    decode, toHex, toB64, fromHex, fromB64, utf8, utf8dec,
+    symDecrypt, loadPrivateKey, rsaDecrypt,
+    passwordDecrypt, splitSalted, derivedIvLen, KDFS, KDF_HASHES, DEFAULT_KEY_LEN,
+    _internal: { AES, ARIA, SEED, SM4, CAMELLIA, DES, BLOWFISH, IDEA, hchacha, poly1305, md5, sha1, sha256, sha512, hmacJs, pbkdf2, evpBytesToKey, scrypt },
+  };
+});

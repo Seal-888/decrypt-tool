@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Decrypt Tool</title>
+<style>
+  :root {
+    --primary: #243B53; --primary-2: #334E68; --tint: #D9E2EA; --accent: #8FA9BF; --bg: #EDF1F4;
+    --text: #2A2F38; --muted: #5B6573; --white: #FFFFFF; --err: #A61B1B; --err-bg: #FBEAEA; --ok: #1E6B3A; --ok-bg: #E7F4EC;
+    --radius: 6px; --mono: ui-monospace, "Cascadia Mono", Consolas, "D2Coding", monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif; }
+  header { background: var(--primary); color: var(--white); padding: 22px 0 0; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 20px; }
+  h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.2px; }
+  .sub { margin: 4px 0 18px; color: #D9E2EA; font-size: 13.5px; }
+  nav { display: flex; gap: 4px; }
+  nav button { appearance: none; border: 0; background: transparent; color: #D9E2EA; padding: 10px 16px; font: inherit; font-size: 14px; cursor: pointer; border-radius: var(--radius) var(--radius) 0 0; }
+  nav button[aria-selected="true"] { background: var(--bg); color: var(--primary); font-weight: 700; }
+  nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  main { padding: 22px 0 60px; }
+  .panel { background: var(--white); border: 1px solid var(--tint); border-radius: var(--radius); padding: 20px; margin-bottom: 16px; }
+  .panel h2 { font-size: 15px; margin: 0 0 14px; color: var(--primary); }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 14px; }
+  .grid .field { margin-bottom: 0; }
+  label { font-size: 13px; font-weight: 600; color: var(--primary); }
+  .row { display: flex; gap: 8px; align-items: stretch; }
+  .row > :first-child { flex: 1; min-width: 0; }
+  input, select, textarea { font: inherit; color: var(--text); background: var(--white); border: 1px solid #B8C6D3; border-radius: var(--radius); padding: 8px 10px; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--primary); }
+  textarea, .mono { font-family: var(--mono); font-size: 13px; }
+  textarea { resize: vertical; min-height: 70px; }
+  select.enc { width: 96px; flex: none; }
+  .hint { font-size: 12px; color: var(--muted); min-height: 16px; }
+  .hint.bad { color: var(--err); }
+  .hint.good { color: var(--ok); }
+  .btn { appearance: none; border: 1px solid var(--primary); background: var(--white); color: var(--primary); padding: 8px 14px; border-radius: var(--radius); font: inherit; font-size: 13.5px; cursor: pointer; white-space: nowrap; }
+  .btn:hover { background: var(--bg); }
+  .btn.primary { background: var(--primary); color: var(--white); font-weight: 700; padding: 11px 26px; font-size: 15px; }
+  .btn.primary:hover { background: var(--primary-2); }
+  .btn:disabled { opacity: .55; cursor: wait; }
+  .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .status { padding: 10px 14px; border-radius: var(--radius); font-size: 14px; display: none; margin-top: 14px; }
+  .status.err { display: block; background: var(--err-bg); color: var(--err); border: 1px solid #E8B4B4; }
+  .status.ok { display: block; background: var(--ok-bg); color: var(--ok); border: 1px solid #B5DCC2; }
+  #out { width: 100%; min-height: 140px; background: #F7F9FB; }
+  .row > .btn { align-self: flex-start; }
+  #f-aead { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 14px; }
+  #f-aead > .field { flex: 2 1 260px; margin-bottom: 0; }
+  #f-aead > #f-taglen { flex: 1 1 140px; }
+  .seg { display: inline-flex; border: 1px solid #B8C6D3; border-radius: var(--radius); overflow: hidden; }
+  .seg button { border: 0; background: var(--white); padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; color: var(--text); }
+  .seg button[aria-pressed="true"] { background: var(--primary); color: var(--white); }
+  .note { font-size: 12.5px; color: var(--muted); border-left: 3px solid var(--accent); padding: 4px 0 4px 10px; margin: 0; }
+  .hidden { display: none !important; }
+  details { font-size: 13.5px; }
+  details summary { cursor: pointer; color: var(--primary); font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; margin-top: 10px; font-size: 13px; }
+  th { background: var(--primary); color: var(--white); text-align: left; padding: 7px 10px; font-weight: 600; }
+  td { border: 1px solid var(--tint); padding: 6px 10px; vertical-align: top; }
+  footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: 10px 0 30px; }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } nav button { padding: 9px 10px; font-size: 13px; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>Decrypt Tool</h1>
+    <p class="sub">IV · 암호문 · 키를 넣어 복호화합니다. 모든 처리는 이 브라우저 안에서만 이뤄지고, 외부로 전송되지 않습니다.</p>
+    <nav role="tablist" aria-label="복호화 방식">
+      <button role="tab" data-tab="sym" aria-selected="true">대칭키</button>
+      <button role="tab" data-tab="rsa" aria-selected="false">RSA 개인키</button>
+      <button role="tab" data-tab="hybrid" aria-selected="false">하이브리드 (RSA + 대칭)</button>
+      <button role="tab" data-tab="password" aria-selected="false">비밀번호 (솔트)</button>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <!-- 비밀번호 + 솔트 -->
+  <section class="panel" data-show="password">
+    <h2>비밀번호와 키 유도(KDF)</h2>
+    <div class="field">
+      <label for="pw">비밀번호</label>
+      <div class="row">
+        <input id="pw" type="password" spellcheck="false" autocomplete="off">
+        <button class="btn" type="button" id="pw-eye" aria-label="비밀번호 보기">보기</button>
+        <select class="enc" id="pw-enc" aria-label="비밀번호 인코딩"></select>
+      </div>
+    </div>
+    <div class="field">
+      <label for="salt">솔트</label>
+      <div class="row">
+        <input id="salt" class="mono" spellcheck="false" autocomplete="off" placeholder="암호문이 Salted__(U2FsdGVkX1…)로 시작하면 비워 두세요">
+        <select class="enc" id="salt-enc" aria-label="솔트 인코딩"></select>
+      </div>
+      <div class="hint" id="salt-hint"></div>
+    </div>
+    <div class="grid">
+      <div class="field">
+        <label for="kdf">KDF</label>
+        <select id="kdf"></select>
+      </div>
+      <div class="field" id="f-hash">
+        <label for="kdfhash">해시</label>
+        <select id="kdfhash"></select>
+      </div>
+      <div class="field" id="f-iter">
+        <label for="iter">반복 횟수</label>
+        <input id="iter" type="number" min="1" value="1">
+      </div>
+    </div>
+    <div class="grid hidden" id="f-scrypt" style="margin-top:14px">
+      <div class="field"><label for="sn">scrypt N</label><input id="sn" type="number" min="2" value="16384"></div>
+      <div class="field"><label for="sr">r</label><input id="sr" type="number" min="1" value="8"></div>
+      <div class="field"><label for="sp">p</label><input id="sp" type="number" min="1" value="1"></div>
+    </div>
+    <div class="grid" style="margin-top:14px">
+      <div class="field">
+        <label for="keylen">유도할 키 길이</label>
+        <select id="keylen"></select>
+      </div>
+    </div>
+    <p class="note" id="kdf-note" style="margin-top:14px"></p>
+  </section>
+
+  <!-- RSA 개인키 -->
+  <section class="panel" data-show="rsa hybrid">
+    <h2>RSA 개인키</h2>
+    <div class="field">
+      <label for="pem">개인키 (PEM 또는 base64/hex DER)</label>
+      <div class="row">
+        <textarea id="pem" class="mono" rows="5" spellcheck="false" autocomplete="off" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea>
+        <button class="btn" type="button" data-load="pem">파일 열기</button>
+      </div>
+      <div class="hint">PKCS#1(BEGIN RSA PRIVATE KEY), PKCS#8(BEGIN PRIVATE KEY), 암호화된 PKCS#8(BEGIN ENCRYPTED PRIVATE KEY) 지원</div>
+    </div>
+    <div class="grid">
+      <div class="field">
+        <label for="pass">패스프레이즈 (암호화된 키만)</label>
+        <input id="pass" type="password" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="rsapad">RSA 패딩</label>
+        <select id="rsapad">
+          <option value="oaep-sha256">OAEP (SHA-256)</option>
+          <option value="oaep-sha1">OAEP (SHA-1)</option>
+          <option value="oaep-sha384">OAEP (SHA-384)</option>
+          <option value="oaep-sha512">OAEP (SHA-512)</option>
+          <option value="pkcs1v15">PKCS#1 v1.5</option>
+        </select>
+      </div>
+    </div>
+  </section>
+
+  <!-- 하이브리드: 암호화된 대칭키 -->
+  <section class="panel" data-show="hybrid">
+    <h2>RSA로 암호화된 대칭키</h2>
+    <div class="field">
+      <label for="enckey">암호화된 키</label>
+      <div class="row">
+        <textarea id="enckey" class="mono" rows="3" spellcheck="false" autocomplete="off"></textarea>
+        <select class="enc" id="enckey-enc" aria-label="암호화된 키 인코딩"></select>
+      </div>
+      <div class="hint" id="enckey-hint"></div>
+    </div>
+  </section>
+
+  <!-- 대칭 파라미터 -->
+  <section class="panel" data-show="sym hybrid password">
+    <h2>대칭 암호 설정</h2>
+    <div class="grid">
+      <div class="field">
+        <label for="alg">알고리즘</label>
+        <select id="alg"></select>
+      </div>
+      <div class="field" id="f-mode">
+        <label for="mode">모드</label>
+        <select id="mode"></select>
+      </div>
+      <div class="field" id="f-pad">
+        <label for="pad">패딩</label>
+        <select id="pad">
+          <option value="pkcs7">PKCS#7 / PKCS#5</option>
+          <option value="none">없음</option>
+          <option value="zero">Zero 패딩</option>
+          <option value="x923">ANSI X9.23</option>
+          <option value="iso7816">ISO/IEC 7816-4</option>
+          <option value="iso10126">ISO 10126</option>
+        </select>
+      </div>
+    </div>
+    <p class="note" id="alg-note" style="margin-top:14px"></p>
+  </section>
+
+  <section class="panel">
+    <h2 id="input-title">입력값</h2>
+    <div class="field" data-show="sym">
+      <label for="key">대칭키</label>
+      <div class="row">
+        <input id="key" class="mono" type="password" spellcheck="false" autocomplete="off">
+        <button class="btn" type="button" id="key-eye" aria-label="키 보기">보기</button>
+        <select class="enc" id="key-enc" aria-label="키 인코딩"></select>
+      </div>
+      <div class="hint" id="key-hint"></div>
+    </div>
+    <div class="field" data-show="sym hybrid password" id="f-iv">
+      <label for="iv" id="iv-label">IV</label>
+      <div class="row">
+        <input id="iv" class="mono" spellcheck="false" autocomplete="off">
+        <select class="enc" id="iv-enc" aria-label="IV 인코딩"></select>
+      </div>
+      <div class="hint" id="iv-hint"></div>
+    </div>
+    <div class="field">
+      <label for="data">암호문</label>
+      <div class="row">
+        <textarea id="data" class="mono" rows="5" spellcheck="false" autocomplete="off"></textarea>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <select class="enc" id="data-enc" aria-label="암호문 인코딩"></select>
+          <button class="btn" type="button" data-load="data">파일 열기</button>
+        </div>
+      </div>
+      <div class="hint" id="data-hint"></div>
+    </div>
+    <div data-show="sym hybrid password" id="f-aead">
+      <div class="field" id="f-tag">
+        <label for="tag">인증 태그 (비우면 암호문 끝에서 분리)</label>
+        <div class="row">
+          <input id="tag" class="mono" spellcheck="false" autocomplete="off">
+          <select class="enc" id="tag-enc" aria-label="태그 인코딩"></select>
+        </div>
+        <div class="hint" id="tag-hint"></div>
+      </div>
+      <div class="field" id="f-taglen">
+        <label for="taglen">끝에 붙은 태그 길이</label>
+        <select id="taglen">
+          <option>16</option><option>15</option><option>14</option><option>13</option><option>12</option><option>10</option><option>8</option><option>6</option><option>4</option>
+        </select>
+      </div>
+      <div class="field" id="f-aad">
+        <label for="aad">AAD (선택)</label>
+        <div class="row">
+          <input id="aad" class="mono" spellcheck="false" autocomplete="off">
+          <select class="enc" id="aad-enc" aria-label="AAD 인코딩"></select>
+        </div>
+      </div>
+    </div>
+    <div class="field hidden" id="f-counter">
+      <label for="counter">초기 블록 카운터</label>
+      <input id="counter" type="number" min="0" value="0" style="max-width:160px">
+      <div class="hint">12바이트·8바이트 nonce일 때만 사용합니다. 16바이트 IV(OpenSSL 방식)는 카운터가 IV 앞 4바이트에 들어 있습니다.</div>
+    </div>
+    <div class="actions" style="margin-top:6px">
+      <button class="btn primary" type="button" id="run">복호화</button>
+      <button class="btn" type="button" id="clear">입력 지우기</button>
+    </div>
+    <div class="status" id="status" role="status" aria-live="polite"></div>
+  </section>
+
+  <section class="panel">
+    <div class="actions" style="justify-content:space-between;margin-bottom:10px">
+      <h2 style="margin:0">결과</h2>
+      <div class="actions">
+        <div class="seg" role="group" aria-label="출력 형식">
+          <button type="button" data-fmt="text" aria-pressed="true">텍스트</button>
+          <button type="button" data-fmt="hex" aria-pressed="false">Hex</button>
+          <button type="button" data-fmt="base64" aria-pressed="false">Base64</button>
+        </div>
+        <button class="btn" type="button" id="copy">복사</button>
+        <button class="btn" type="button" id="download">파일로 저장</button>
+      </div>
+    </div>
+    <textarea id="out" class="mono" readonly rows="7" spellcheck="false"></textarea>
+    <div class="hint" id="out-hint"></div>
+    <div class="field hidden" id="f-reckey" style="margin-top:10px">
+      <label id="reckey-label">복원된 대칭키 (hex)</label>
+      <textarea id="reckey" class="mono" readonly rows="3" style="min-height:0"></textarea>
+    </div>
+  </section>
+
+  <section class="panel">
+    <details>
+      <summary>지원 알고리즘과 입력 규칙</summary>
+      <table>
+        <tr><th style="width:18%">구분</th><th>지원 범위</th></tr>
+        <tr><td>블록 암호</td><td>AES-128/192/256, ARIA-128/192/256, SEED, SM4, Camellia-128/192/256, 3DES(2-key/3-key), DES, Blowfish, IDEA</td></tr>
+        <tr><td>블록 모드</td><td>ECB, CBC, CFB, CFB8, OFB, CTR, GCM, CCM, Key Wrap(RFC 3394). GCM·CCM·KW는 128비트 블록 알고리즘만</td></tr>
+        <tr><td>스트림·AEAD</td><td>ChaCha20(8/12/16바이트 nonce), ChaCha20-Poly1305, XChaCha20-Poly1305, RC4</td></tr>
+        <tr><td>패딩</td><td>PKCS#7(=PKCS#5), 없음, Zero, ANSI X9.23, ISO/IEC 7816-4, ISO 10126</td></tr>
+        <tr><td>RSA</td><td>OAEP(SHA-1/256/384/512), PKCS#1 v1.5. 키: PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2: PBKDF2 + AES/3DES-CBC)</td></tr>
+        <tr><td>비밀번호</td><td>OpenSSL enc · CryptoJS의 Salted__ 형식 자동 인식. KDF: EVP_BytesToKey(MD5/SHA), PBKDF2(SHA-1/256/384/512), scrypt. IV를 비우면 KDF 출력에서 유도</td></tr>
+        <tr><td>인코딩</td><td>auto는 hex로 읽을 수 있으면 hex, 아니면 base64(base64url 포함)로 처리합니다. 문자열 키는 utf8을 고르세요.</td></tr>
+      </table>
+    </details>
+  </section>
+</main>
+<footer>Decrypt Tool · MIT License · 오프라인 단일 파일</footer>
+
+<script>
+/*__CORE__*/
+</script>
+<script>
+(() => {
+  "use strict";
+  const C = window.DecryptCore;
+  const $ = (id) => document.getElementById(id);
+  const ENCS = [["auto", "auto"], ["hex", "hex"], ["base64", "base64"], ["utf8", "utf8"]];
+  const state = { tab: "sym", fmt: "text", result: null };
+
+  // ---------- 선택 목록 채우기
+  for (const sel of document.querySelectorAll("select.enc")) {
+    for (const [v, t] of ENCS) sel.add(new Option(t, v));
+  }
+  $("aad-enc").value = "utf8";
+  const algSel = $("alg");
+  const g1 = document.createElement("optgroup"); g1.label = "블록 암호";
+  for (const [k, v] of Object.entries(C.BLOCK_CIPHERS)) g1.appendChild(new Option(v.label, k));
+  const g2 = document.createElement("optgroup"); g2.label = "스트림 · AEAD";
+  for (const [k, v] of Object.entries(C.STREAM_CIPHERS)) g2.appendChild(new Option(v, k));
+  algSel.append(g1, g2);
+  for (const [k, v] of Object.entries(C.MODES)) $("mode").add(new Option(v, k));
+  $("mode").value = "cbc";
+  for (const [k, v] of Object.entries(C.KDFS)) $("kdf").add(new Option(v, k));
+  for (const [k, v] of Object.entries(C.KDF_HASHES)) $("kdfhash").add(new Option(v, k));
+  $("pw-enc").value = "utf8";
+
+  // ---------- 탭
+  function setTab(tab) {
+    state.tab = tab;
+    for (const b of document.querySelectorAll("nav button")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
+    for (const el of document.querySelectorAll("[data-show]")) el.classList.toggle("hidden", !el.dataset.show.split(" ").includes(tab));
+    $("input-title").textContent = tab === "rsa" ? "RSA 암호문" : "입력값";
+    $("f-reckey").classList.toggle("hidden", !["hybrid", "password"].includes(tab) || !$("reckey").value || state.reckeyTab !== tab);
+    refresh();
+  }
+  for (const b of document.querySelectorAll("nav button")) b.addEventListener("click", () => setTab(b.dataset.tab));
+
+  // ---------- 알고리즘·모드에 따른 필드 표시
+  const isStream = (a) => a in C.STREAM_CIPHERS;
+  function refresh() {
+    const alg = algSel.value, mode = $("mode").value, stream = isStream(alg);
+    const symVisible = state.tab !== "rsa";
+    const block = C.BLOCK_CIPHERS[alg];
+    $("f-mode").classList.toggle("hidden", stream);
+    $("f-pad").classList.toggle("hidden", stream || !["ecb", "cbc"].includes(mode));
+    const aead = stream ? alg.endsWith("poly1305") : ["gcm", "ccm"].includes(mode);
+    $("f-aead").classList.toggle("hidden", !symVisible || !aead);
+    $("f-taglen").classList.toggle("hidden", stream);
+    $("f-counter").classList.toggle("hidden", !symVisible || alg !== "chacha20");
+    const noIv = alg === "rc4" || (!stream && mode === "ecb");
+    $("f-iv").classList.toggle("hidden", !symVisible || noIv);
+    $("iv-label").textContent = ((stream || ["gcm", "ccm"].includes(mode)) ? "Nonce (IV)" : mode === "kw" ? "IV (비우면 A6A6A6A6A6A6A6A6)" : "IV")
+      + (state.tab === "password" && mode !== "kw" ? " · 비우면 KDF에서 유도" : "");
+    refreshKdf();
+
+    let note = "";
+    if (block) {
+      const ks = alg === "blowfish" ? "4~56" : block.keys.join(" / ");
+      note = `키 ${ks}바이트 · 블록 ${block.bs}바이트`;
+      if (mode === "gcm") note += " · nonce 보통 12바이트, 태그 4~16바이트";
+      else if (mode === "ccm") note += " · nonce 7~13바이트, 태그 4~16바이트(짝수)";
+      else if (mode === "kw") note += " · 암호문 24바이트 이상 8의 배수";
+      else if (mode !== "ecb") note += ` · IV ${block.bs}바이트`;
+      if (["gcm", "ccm", "kw"].includes(mode) && block.bs !== 16) note = `${mode.toUpperCase()} 모드는 128비트 블록 알고리즘에서만 쓸 수 있습니다.`;
+      if (mode === "ecb") note += " · ECB는 같은 평문 블록이 같은 암호문이 되어 패턴이 드러납니다 (레거시 호환용)";
+      if (alg === "des") note += " · DES는 56비트 키라 안전하지 않습니다";
+    } else {
+      note = {
+        chacha20: "키 32바이트 · nonce 12바이트(RFC 8439), 8바이트(원조 ChaCha), 16바이트(OpenSSL: 카운터 4 + nonce 12)",
+        "chacha20-poly1305": "키 32바이트 · nonce 12바이트 · 태그 16바이트",
+        "xchacha20-poly1305": "키 32바이트 · nonce 24바이트 · 태그 16바이트 (libsodium 방식)",
+        rc4: "키 1~256바이트 · IV 없음 · RC4는 안전하지 않습니다 (레거시 호환용)",
+      }[alg];
+    }
+    $("alg-note").textContent = note;
+    updateHints();
+  }
+  // ---------- 비밀번호 KDF 필드
+  let lastAlg = null;
+  function refreshKdf() {
+    const alg = algSel.value, kdf = $("kdf").value, block = C.BLOCK_CIPHERS[alg];
+    if (alg !== lastAlg) {
+      const sel = $("keylen"), sizes = block ? (alg === "blowfish" ? [16, 32, 56] : block.keys) : alg === "rc4" ? [16, 5, 32] : [32];
+      sel.innerHTML = "";
+      for (const n of sizes) sel.add(new Option(`${n}바이트 (${n * 8}비트)`, n));
+      sel.value = String(C.DEFAULT_KEY_LEN[alg]);
+      lastAlg = alg;
+    }
+    $("f-scrypt").classList.toggle("hidden", kdf !== "scrypt");
+    $("f-hash").classList.toggle("hidden", kdf === "scrypt");
+    $("f-iter").classList.toggle("hidden", kdf === "scrypt");
+    $("kdf-note").textContent = {
+      evp: "OpenSSL enc(-pbkdf2 없이)와 CryptoJS AES.encrypt(평문, \"비밀번호\")가 쓰는 방식입니다. 해시는 CryptoJS·OpenSSL 1.0이 MD5, OpenSSL 1.1 이상이 SHA-256이고, 반복 횟수는 보통 1입니다. 반복이 1회라 약한 비밀번호는 쉽게 대입됩니다.",
+      pbkdf2: "openssl enc -pbkdf2의 기본값은 SHA-256, 10000회입니다. 키와 IV를 한 번에 유도합니다.",
+      scrypt: "N은 2의 거듭제곱이어야 합니다. 일반적인 값은 N=16384, r=8, p=1입니다.",
+    }[kdf];
+  }
+  $("kdf").addEventListener("change", () => {
+    const kdf = $("kdf").value;
+    $("kdfhash").value = kdf === "evp" ? "md5" : "sha256";
+    $("iter").value = kdf === "evp" ? 1 : 10000;
+    refreshKdf();
+  });
+  algSel.addEventListener("change", refresh);
+  $("mode").addEventListener("change", refresh);
+
+  // ---------- 입력값 바이트 길이 힌트
+  function byteHint(id, label, valid) {
+    const el = $(id + "-hint"), raw = $(id).value;
+    if (!el) return;
+    if (!raw.trim()) { el.textContent = ""; el.className = "hint"; return; }
+    try {
+      const b = C.decode(raw, $(id + "-enc").value, label);
+      const ok = valid ? valid(b.length) : null;
+      el.textContent = `${b.length}바이트` + (ok === false ? " · 길이가 맞지 않습니다" : "");
+      el.className = "hint" + (ok === false ? " bad" : ok ? " good" : "");
+    } catch (e) { el.textContent = e.message; el.className = "hint bad"; }
+  }
+  function updateHints() {
+    const alg = algSel.value, mode = $("mode").value, block = C.BLOCK_CIPHERS[alg];
+    byteHint("key", "키", (n) => (block ? block.keys.includes(n) : alg === "rc4" ? n >= 1 && n <= 256 : n === 32));
+    byteHint("iv", "IV", (n) => {
+      if (alg === "chacha20") return [8, 12, 16].includes(n);
+      if (alg === "chacha20-poly1305") return n === 12;
+      if (alg === "xchacha20-poly1305") return n === 24;
+      if (!block) return null;
+      if (mode === "gcm") return n > 0;
+      if (mode === "ccm") return n >= 7 && n <= 13;
+      if (mode === "kw") return n === 0 || n === 8;
+      return n === block.bs;
+    });
+    byteHint("data", "암호문");
+    byteHint("tag", "태그");
+    byteHint("enckey", "암호화된 키");
+    byteHint("salt", "솔트");
+    if (state.tab === "password" && val("data").trim()) {
+      try {
+        const { salt, body } = C.splitSalted(C.decode(val("data"), val("data-enc"), "암호문"));
+        if (salt) {
+          const el = $("data-hint");
+          el.textContent = `Salted__ 헤더 감지 · 솔트 ${C.toHex(salt)} · 본문 ${body.length}바이트`;
+          el.className = "hint good";
+        }
+      } catch (e) { /* byteHint가 이미 표시 */ }
+    }
+  }
+  for (const id of ["key", "iv", "data", "tag", "enckey", "salt"]) {
+    $(id).addEventListener("input", updateHints);
+    $(id + "-enc").addEventListener("change", updateHints);
+  }
+  $("pw-eye").addEventListener("click", () => {
+    const k = $("pw"), show = k.type === "password";
+    k.type = show ? "text" : "password";
+    $("pw-eye").textContent = show ? "숨기기" : "보기";
+  });
+  $("key-eye").addEventListener("click", () => {
+    const k = $("key"), show = k.type === "password";
+    k.type = show ? "text" : "password";
+    $("key-eye").textContent = show ? "숨기기" : "보기";
+  });
+
+  // ---------- 파일 열기
+  for (const btn of document.querySelectorAll("[data-load]")) {
+    btn.addEventListener("click", () => {
+      const inp = document.createElement("input");
+      inp.type = "file";
+      inp.onchange = async () => {
+        const f = inp.files[0];
+        if (!f) return;
+        const buf = new Uint8Array(await f.arrayBuffer());
+        const target = btn.dataset.load;
+        let text;
+        try { text = C.utf8dec(buf); } catch (e) { text = null; }
+        if (target === "data" && (text === null || /[\x00-\x08\x0e-\x1f]/.test(text))) {
+          $("data").value = C.toB64(buf); $("data-enc").value = "base64";   // 바이너리 → base64로 표시
+        } else if (text === null) {
+          $(target).value = C.toB64(buf);                                     // DER 바이너리 키
+        } else {
+          $(target).value = text.trim();
+        }
+        updateHints();
+      };
+      inp.click();
+    });
+  }
+
+  // ---------- 출력
+  function render() {
+    const r = state.result, out = $("out");
+    if (!r) { out.value = ""; $("out-hint").textContent = ""; return; }
+    if (state.fmt === "hex") out.value = C.toHex(r);
+    else if (state.fmt === "base64") out.value = C.toB64(r);
+    else {
+      try { out.value = C.utf8dec(r); $("out-hint").textContent = `${r.length}바이트 · UTF-8 텍스트`; return; }
+      catch (e) { out.value = C.utf8dec(r, false); $("out-hint").textContent = `${r.length}바이트 · UTF-8로 읽을 수 없는 바이트가 있어 일부가 깨져 보입니다. Hex 보기를 권합니다.`; return; }
+    }
+    $("out-hint").textContent = `${r.length}바이트`;
+  }
+  for (const b of document.querySelectorAll("[data-fmt]")) {
+    b.addEventListener("click", () => {
+      state.fmt = b.dataset.fmt;
+      for (const x of document.querySelectorAll("[data-fmt]")) x.setAttribute("aria-pressed", String(x === b));
+      render();
+    });
+  }
+  $("copy").addEventListener("click", async () => {
+    if (!$("out").value) return;
+    try { await navigator.clipboard.writeText($("out").value); }
+    catch (e) { $("out").select(); document.execCommand("copy"); }
+    $("copy").textContent = "복사됨";
+    setTimeout(() => { $("copy").textContent = "복사"; }, 1200);
+  });
+  $("download").addEventListener("click", () => {
+    if (!state.result) return;
+    const url = URL.createObjectURL(new Blob([state.result], { type: "application/octet-stream" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: "decrypted.bin" });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  // ---------- 실행
+  function status(msg, kind) { const s = $("status"); s.textContent = msg; s.className = "status " + kind; }
+  const val = (id) => $(id).value;
+  const dec = (id, label) => C.decode(val(id), val(id + "-enc"), label);
+  async function run() {
+    const btn = $("run");
+    btn.disabled = true;
+    status("", "");
+    await new Promise((r) => setTimeout(r, 10));
+    try {
+      if (!val("data").trim()) throw new C.DecryptError("암호문을 입력하세요.");
+      let key, result;
+      const showDerived = (label, text) => {
+        $("reckey-label").textContent = label; $("reckey").value = text; state.reckeyTab = state.tab;
+        $("f-reckey").classList.remove("hidden");
+      };
+      if (state.tab === "password") {
+        if (!val("pw")) throw new C.DecryptError("비밀번호를 입력하세요.");
+        const alg = algSel.value, mode = $("mode").value;
+        const opts = {
+          kdf: val("kdf"), hash: val("kdfhash"), iterations: Number(val("iter")) || 1, keyLen: Number(val("keylen")),
+          salt: val("salt").trim() ? dec("salt", "솔트") : null,
+          iv: val("iv").trim() && alg !== "rc4" && !(mode === "ecb" && !isStream(alg)) ? dec("iv", "IV") : null,
+          scryptN: Number(val("sn")), scryptR: Number(val("sr")), scryptP: Number(val("sp")),
+          mode, padding: val("pad"), tag: val("tag").trim() ? dec("tag", "태그") : null, tagLen: Number(val("taglen")),
+          aad: val("aad") ? dec("aad", "AAD") : null, counter: Number(val("counter")) || 0,
+        };
+        const describe = (i) => `솔트(${i.saltSource}): ${C.toHex(i.salt) || "-"}\n키: ${C.toHex(i.key)}\nIV(${i.ivSource}): ${C.toHex(i.iv) || "-"}`;
+        try {
+          const r = await C.passwordDecrypt(alg, C.decode(val("pw"), val("pw-enc"), "비밀번호"), dec("data", "암호문"), opts);
+          result = r.plain;
+          showDerived("유도된 값 (hex)", describe(r.info));
+        } catch (e) {
+          if (e.info) showDerived("유도된 값 (hex) · 복호화 실패 시점", describe(e.info));
+          throw e;
+        }
+      } else if (state.tab !== "sym") {
+        if (!val("pem").trim()) throw new C.DecryptError("RSA 개인키를 입력하세요.");
+        const priv = await C.loadPrivateKey(val("pem"), val("pass"));
+        if (state.tab === "rsa") {
+          result = await C.rsaDecrypt(priv, dec("data", "암호문"), val("rsapad"));
+        } else {
+          if (!val("enckey").trim()) throw new C.DecryptError("RSA로 암호화된 대칭키를 입력하세요.");
+          key = await C.rsaDecrypt(priv, dec("enckey", "암호화된 키"), val("rsapad"));
+          showDerived("복원된 대칭키 (hex)", C.toHex(key));
+        }
+      } else {
+        if (!val("key").trim()) throw new C.DecryptError("대칭키를 입력하세요.");
+        key = dec("key", "키");
+      }
+      if (!result) {
+        const alg = algSel.value, mode = $("mode").value;
+        const noIv = alg === "rc4" || (!isStream(alg) && mode === "ecb");
+        const iv = noIv || !val("iv").trim() ? new Uint8Array(0) : dec("iv", "IV");
+        result = C.symDecrypt(alg, key, iv, dec("data", "암호문"), {
+          mode, padding: val("pad"),
+          tag: val("tag").trim() ? dec("tag", "태그") : null,
+          tagLen: Number(val("taglen")),
+          aad: val("aad") ? dec("aad", "AAD") : null,
+          counter: Number(val("counter")) || 0,
+        });
+      }
+      state.result = result;
+      render();
+      status(`복호화 성공 · ${result.length}바이트`, "ok");
+    } catch (e) {
+      state.result = null;
+      render();
+      status(e instanceof C.DecryptError ? e.message : `오류: ${e.message}`, "err");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  $("run").addEventListener("click", run);
+  document.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) run(); });
+  $("clear").addEventListener("click", () => {
+    for (const id of ["key", "iv", "data", "tag", "aad", "enckey", "pem", "pass", "reckey", "pw", "salt"]) $(id).value = "";
+    state.result = null; render(); status("", ""); updateHints();
+    $("f-reckey").classList.add("hidden");
+  });
+
+  setTab("sym");
+})();
+</script>
+</body>
+</html>
