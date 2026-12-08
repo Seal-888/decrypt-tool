@@ -8,74 +8,143 @@
 <title>Decrypt Tool</title>
 <style>
   :root {
-    --primary: #243B53; --primary-2: #334E68; --tint: #D9E2EA; --accent: #8FA9BF; --bg: #EDF1F4;
-    --text: #2A2F38; --muted: #5B6573; --white: #FFFFFF; --err: #A61B1B; --err-bg: #FBEAEA; --ok: #1E6B3A; --ok-bg: #E7F4EC;
+    --primary: #243B53; --primary-2: #334E68; --tint: #D9E2EA; --line: #C9D4DE; --accent: #8FA9BF; --bg: #EDF1F4; --well: #F6F8FA;
+    --text: #2A2F38; --muted: #546070; --white: #FFFFFF;
+    --err: #A61B1B; --err-bg: #FBEAEA; --err-line: #E8B4B4; --ok: #1E6B3A; --ok-bg: #E7F4EC; --ok-line: #B5DCC2;
     --radius: 6px; --mono: ui-monospace, "Cascadia Mono", Consolas, "D2Coding", monospace;
+    --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif; }
-  header { background: var(--primary); color: var(--white); padding: 22px 0 0; }
-  .wrap { max-width: 980px; margin: 0 auto; padding: 0 20px; }
-  h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.2px; }
-  .sub { margin: 4px 0 18px; color: #D9E2EA; font-size: 13.5px; }
-  nav { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
-  nav button { white-space: nowrap; flex: none; appearance: none; border: 0; background: transparent; color: #D9E2EA; padding: 10px 16px; font: inherit; font-size: 14px; cursor: pointer; border-radius: var(--radius) var(--radius) 0 0; }
+  html { scrollbar-color: var(--accent) transparent; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif; accent-color: var(--primary); }
+  ::selection { background: var(--tint); color: var(--primary); }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 0 var(--s5); }
+
+  /* 머리글과 탭 */
+  header { background: var(--primary); color: var(--white); padding-top: var(--s5); }
+  h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
+  .sub { margin: var(--s1) 0 var(--s4); color: var(--tint); font-size: 13.5px; }
+  nav { display: flex; gap: var(--s1); overflow-x: auto; scrollbar-width: none; }
+  nav button { white-space: nowrap; flex: none; appearance: none; border: 0; background: transparent; color: var(--tint); padding: 10px 18px; font: inherit; font-size: 14px; cursor: pointer; border-radius: var(--radius) var(--radius) 0 0; transition: background-color .15s ease-out, color .15s ease-out; }
+  nav button:hover { background: rgba(255,255,255,.08); color: var(--white); }
   nav button[aria-selected="true"] { background: var(--bg); color: var(--primary); font-weight: 700; }
   nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  main { padding: 22px 0 60px; }
-  .panel { background: var(--white); border: 1px solid var(--tint); border-radius: var(--radius); padding: 20px; margin-bottom: 16px; }
-  .panel h2 { font-size: 15px; margin: 0 0 14px; color: var(--primary); }
-  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
-  .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 14px; }
-  .grid .field { margin-bottom: 0; }
+
+  /* 두 칸 배치: 왼쪽 입력, 오른쪽 실행·결과 */
+  main { padding: var(--s5) 0 var(--s6); display: grid; gap: var(--s5); grid-template-columns: minmax(0, 1fr); }
+  .form-col, .result-col { min-width: 0; }
+  @media (min-width: 1080px) {
+    main { grid-template-columns: minmax(0, 1fr) minmax(380px, 440px); grid-template-rows: auto 1fr; align-items: start; }
+    .help { grid-column: 1; }
+    .result-col { grid-column: 2; grid-row: 1 / span 2; position: sticky; top: var(--s4); max-height: calc(100vh - var(--s6)); overflow-y: auto; scrollbar-width: thin; }
+  }
+
+  .surface { background: var(--white); border: 1px solid var(--tint); border-radius: var(--radius); }
+  .form { padding: 0 var(--s5); }
+  .group { padding: var(--s5) 0; }
+  .group:not(.hidden) ~ .group:not(.hidden) { border-top: 1px solid var(--tint); }
+  .group > h2, .result h2 { font-size: 16px; margin: 0 0 var(--s4); color: var(--primary); letter-spacing: -0.01em; }
+
+  /* 입력 칸: 라벨 줄 오른쪽에 인코딩·보조 버튼 */
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field + .field, .field + .grid, .grid + .field, .grid + .grid, .grid + .note, .field + .note, .note + .field, .field + #f-hmac, #f-hmac + #f-aead, .field + #f-aead, #f-aead + .field { margin-top: var(--s4); }
+  .fhead { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-height: 32px; }
+  .fhead label { flex: 1; min-width: 0; }
+  .ftools { display: flex; align-items: center; gap: 6px; flex: none; }
+  .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s4); }
+  .grid .fhead { min-height: 0; }
+  .grid > .field { margin: 0; }
   label { font-size: 13px; font-weight: 600; color: var(--primary); }
-  .row { display: flex; gap: 8px; align-items: stretch; }
-  .row > :first-child { flex: 1; min-width: 0; }
-  input, select, textarea { font: inherit; color: var(--text); background: var(--white); border: 1px solid #B8C6D3; border-radius: var(--radius); padding: 8px 10px; }
+  input, select, textarea { font: inherit; color: var(--text); background: var(--white); border: 1px solid #B8C6D3; border-radius: var(--radius); padding: 8px 10px; caret-color: var(--primary); width: 100%; transition: border-color .15s ease-out; }
+  input:hover, select:hover, textarea:hover { border-color: var(--accent); }
   input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--primary); }
+  input:disabled { background: var(--well); color: var(--muted); }
+  input[type=checkbox] { width: auto; }
   textarea, .mono { font-family: var(--mono); font-size: 13px; }
-  textarea { resize: vertical; min-height: 70px; }
-  select.enc { width: 96px; flex: none; }
-  .hint { font-size: 12px; color: var(--muted); min-height: 16px; }
+  textarea { resize: vertical; min-height: 96px; line-height: 1.5; }
+  select.enc { width: 92px; flex: none; padding: 4px 8px; font-size: 13px; }
+  .hint { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .hint:empty { display: none; }
   .hint.bad { color: var(--err); }
   .hint.good { color: var(--ok); }
-  .btn { appearance: none; border: 1px solid var(--primary); background: var(--white); color: var(--primary); padding: 8px 14px; border-radius: var(--radius); font: inherit; font-size: 13.5px; cursor: pointer; white-space: nowrap; }
+
+  /* 필드에 딸린 선택 옵션 */
+  .opts { display: flex; gap: var(--s2) var(--s4); align-items: center; flex-wrap: wrap; font-size: 13px; color: var(--text); }
+  .opts input[type=number] { width: 72px; padding: 4px 8px; }
+  .opts select { width: auto; padding: 4px 8px; font-size: 13px; }
+  .opts label:not(.chk) { font-weight: 600; }
+  .chk { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; color: var(--text); font-size: 13px; cursor: pointer; }
+  .chk input { margin: 0; width: 15px; height: 15px; }
+  .sub-opt { display: inline-flex; align-items: center; gap: 6px; }
+
+  .note { font-size: 12.5px; line-height: 1.6; color: var(--muted); background: var(--well); border: 1px solid var(--tint); border-radius: var(--radius); padding: var(--s2) var(--s3); margin: 0; }
+  .note:empty { display: none; }
+  .group > .note:first-of-type { margin-bottom: var(--s4); }
+  .hidden { display: none !important; }
+
+  /* 버튼 */
+  .btn { appearance: none; border: 1px solid var(--primary); background: var(--white); color: var(--primary); padding: 8px 14px; border-radius: var(--radius); font: inherit; font-size: 13.5px; cursor: pointer; white-space: nowrap; transition: background-color .15s ease-out; }
   .btn:hover { background: var(--bg); }
-  .btn.primary { background: var(--primary); color: var(--white); font-weight: 700; padding: 11px 26px; font-size: 15px; }
+  .btn:focus-visible, .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .btn.sm { padding: 4px 10px; font-size: 12.5px; border-color: #B8C6D3; }
+  .btn.primary { background: var(--primary); color: var(--white); font-weight: 700; padding: 11px 28px; font-size: 15px; }
   .btn.primary:hover { background: var(--primary-2); }
   .btn:disabled { opacity: .55; cursor: wait; }
-  .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  .status { padding: 10px 14px; border-radius: var(--radius); font-size: 14px; display: none; margin-top: 14px; }
-  .status.err { display: block; background: var(--err-bg); color: var(--err); border: 1px solid #E8B4B4; }
-  .status.ok { display: block; background: var(--ok-bg); color: var(--ok); border: 1px solid #B5DCC2; }
-  #out { width: 100%; min-height: 140px; background: #F7F9FB; }
-  .row > .btn { align-self: flex-start; }
-  #f-aead { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 14px; }
-  #f-aead > .field { flex: 2 1 260px; margin-bottom: 0; }
-  #f-aead > #f-taglen { flex: 1 1 140px; }
   .seg { display: inline-flex; border: 1px solid #B8C6D3; border-radius: var(--radius); overflow: hidden; }
-  .seg button { border: 0; background: var(--white); padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; color: var(--text); }
+  .seg button { border: 0; background: var(--white); padding: 5px 11px; font: inherit; font-size: 13px; cursor: pointer; color: var(--text); }
+  .seg button + button { border-left: 1px solid var(--tint); }
   .seg button[aria-pressed="true"] { background: var(--primary); color: var(--white); }
-  .note { font-size: 12.5px; color: var(--muted); border-left: 3px solid var(--accent); padding: 4px 0 4px 10px; margin: 0; }
-  .hidden { display: none !important; }
-  .chk { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; color: var(--text); font-size: 13px; cursor: pointer; }
-  .inline { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 6px; font-size: 13px; }
-  .inline input[type=number] { width: 80px; padding: 5px 8px; }
-  .cand { border: 1px solid var(--tint); border-radius: var(--radius); padding: 12px 14px; margin-top: 10px; }
-  .cand.best { border-color: var(--accent); border-width: 2px; }
-  .cand-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 4px; }
-  .score { font-weight: 700; color: var(--primary); }
-  .cand .mono { font-size: 12.5px; word-break: break-all; margin-top: 4px; }
+
+  /* 오른쪽: 실행과 결과 */
+  .runbar { padding: var(--s4); display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
+  .runbar .btn.primary { flex: 1; }
+  .kbd { width: 100%; font-size: 12px; color: var(--muted); }
+  kbd { font: 11.5px var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--well); color: var(--text); }
+  .status { padding: 10px 14px; border-radius: var(--radius); font-size: 13.5px; display: none; margin: 0 var(--s4) var(--s4); }
+  .status.err { display: block; background: var(--err-bg); color: var(--err); border: 1px solid var(--err-line); }
+  .status.ok { display: block; background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok-line); }
+  .result { border-top: 1px solid var(--tint); padding: var(--s4); display: flex; flex-direction: column; gap: var(--s3); }
+  .result-head { display: flex; justify-content: space-between; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+  .result-head h2 { margin: 0; }
+  #out { min-height: 240px; background: var(--well); }
+  .tools { display: flex; gap: var(--s2); flex-wrap: wrap; }
+  .tools .btn { flex: 1; }
+  #f-reckey textarea { min-height: 0; background: var(--well); }
+
+  /* 자동 탐색 후보 */
+  #auto-results:empty { display: none; }
+  #auto-results { display: flex; flex-direction: column; gap: var(--s2); }
+  .cand { border: 1px solid var(--tint); border-radius: var(--radius); padding: var(--s3); font-size: 13.5px; }
+  .cand.best { border-color: var(--primary); background: var(--well); }
+  .cand-head { display: flex; gap: var(--s2); align-items: baseline; flex-wrap: wrap; margin-bottom: var(--s1); }
+  .score { font-weight: 700; color: var(--primary); font-variant-numeric: tabular-nums; }
+  .cand .mono { font-size: 12px; word-break: break-all; margin-top: var(--s1); }
   .cand .cmd { color: var(--muted); }
-  .cand .btn { margin-top: 8px; }
-  #auto-results:not(:empty) { margin-bottom: 12px; }
+  .cand .btn { margin-top: var(--s2); padding: 5px 12px; font-size: 13px; }
+
+  /* AEAD·HMAC 세부 */
+  #f-aead { display: flex; flex-wrap: wrap; gap: var(--s4); }
+  #f-aead > .field { flex: 2 1 260px; margin: 0; }
+  #f-aead > #f-tag, #f-aead > #f-aad { flex-basis: 100%; }
+  #f-aead > #f-taglen, #f-aead > #f-tagpos { flex: 1 1 160px; }
+
+  /* 도움말 */
+  .help { padding: var(--s4) var(--s5); }
   details { font-size: 13.5px; }
   details summary { cursor: pointer; color: var(--primary); font-weight: 600; }
-  table { border-collapse: collapse; width: 100%; margin-top: 10px; font-size: 13px; }
+  table { border-collapse: collapse; width: 100%; margin-top: var(--s3); font-size: 13px; }
   th { background: var(--primary); color: var(--white); text-align: left; padding: 7px 10px; font-weight: 600; }
   td { border: 1px solid var(--tint); padding: 6px 10px; vertical-align: top; }
-  footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: 10px 0 30px; }
-  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } nav button { padding: 9px 10px; font-size: 13px; } }
+  footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: var(--s2) 0 var(--s6); }
+
+  @media (max-width: 720px) {
+    .wrap { padding: 0 var(--s4); }
+    .form { padding: 0 var(--s4); }
+    .grid { grid-template-columns: 1fr; }
+    nav button { padding: 9px 12px; font-size: 13px; }
+    .help { padding: var(--s4); }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
@@ -95,70 +164,76 @@
 </header>
 
 <main class="wrap">
+<div class="form-col">
+<div class="surface form">
   <!-- 토큰 -->
-  <section class="panel" data-show="token">
+  <section class="group" data-show="token">
     <h2>토큰 (Fernet · JWE)</h2>
-    <p class="note" style="margin-bottom:14px">아래 입력값의 '암호문' 칸에 토큰을 넣으세요. gAAAAA…로 시작하면 Fernet, 점으로 구분된 5부분이면 JWE로 처리합니다. JWE의 alg가 RSA-OAEP·RSA1_5면 RSA 개인키를, dir·A128KW·A192KW·A256KW면 아래 키를 씁니다.</p>
+    <p class="note">아래 입력값의 '토큰' 칸에 토큰을 넣으세요. gAAAAA…로 시작하면 Fernet, 점으로 구분된 5부분이면 JWE로 처리합니다. JWE의 alg가 RSA-OAEP·RSA1_5면 RSA 개인키를, dir·A128KW·A192KW·A256KW면 아래 키를 씁니다.</p>
     <div class="field" id="f-tkey">
-      <label for="tkey" id="tkey-label">키 (Fernet: base64url 44자 / JWE: 대칭키)</label>
-      <div class="row">
-        <input id="tkey" class="mono" type="password" spellcheck="false" autocomplete="off">
-        <button class="btn" type="button" id="tkey-eye" aria-label="키 보기">보기</button>
-        <select class="enc" id="tkey-enc" aria-label="키 인코딩"></select>
+      <div class="fhead">
+        <label for="tkey" id="tkey-label">키 (Fernet: base64url 44자 / JWE: 대칭키)</label>
+        <div class="ftools">
+          <button class="btn sm" type="button" id="tkey-eye" aria-label="키 보기">보기</button>
+          <select class="enc" id="tkey-enc" aria-label="키 인코딩"></select>
+        </div>
       </div>
+      <input id="tkey" class="mono" type="password" spellcheck="false" autocomplete="off">
       <div class="hint" id="tkey-hint"></div>
     </div>
   </section>
 
   <!-- 자동 탐색 -->
-  <section class="panel" data-show="auto">
+  <section class="group" data-show="auto">
     <h2>설정 자동 탐색</h2>
-    <p class="note" style="margin-bottom:14px">키(또는 비밀번호)와 암호문만 있고 알고리즘·모드·IV 위치·인코딩을 모를 때, 조합을 시도해 읽을 수 있는 결과를 점수순으로 보여줍니다. 100점은 인증 태그(GCM·Poly1305 등) 검증을 통과한 확실한 결과이고, 그 외는 평문이 텍스트처럼 보이는 정도와 패딩으로 매긴 추정입니다.</p>
+    <p class="note">키(또는 비밀번호)와 암호문만 있고 알고리즘·모드·IV 위치·인코딩을 모를 때, 조합을 시도해 읽을 수 있는 결과를 점수순으로 보여줍니다. 100점은 인증 태그(GCM·Poly1305 등) 검증을 통과한 확실한 결과이고, 그 외는 평문이 텍스트처럼 보이는 정도와 패딩으로 매긴 추정입니다.</p>
     <div class="field">
-      <div class="seg" role="group" aria-label="비밀 값 종류" style="align-self:flex-start">
-        <button type="button" data-akind="key" aria-pressed="true">대칭키</button>
-        <button type="button" data-akind="password" aria-pressed="false">비밀번호</button>
+      <div class="fhead">
+        <label for="asec" id="asec-label">대칭키</label>
+        <div class="ftools">
+          <div class="seg" role="group" aria-label="비밀 값 종류">
+            <button type="button" data-akind="key" aria-pressed="true">대칭키</button>
+            <button type="button" data-akind="password" aria-pressed="false">비밀번호</button>
+          </div>
+          <button class="btn sm" type="button" id="asec-eye" aria-label="값 보기">보기</button>
+          <select class="enc" id="asec-enc" aria-label="키 인코딩"></select>
+        </div>
       </div>
-    </div>
-    <div class="field">
-      <label for="asec" id="asec-label">대칭키</label>
-      <div class="row">
-        <input id="asec" class="mono" type="password" spellcheck="false" autocomplete="off">
-        <button class="btn" type="button" id="asec-eye" aria-label="값 보기">보기</button>
-        <select class="enc" id="asec-enc" aria-label="키 인코딩"></select>
-      </div>
+      <input id="asec" class="mono" type="password" spellcheck="false" autocomplete="off">
       <div class="hint" id="asec-hint">auto는 hex · base64 · utf8 해석을 모두 시도합니다.</div>
-      <div class="inline" id="f-akh">
+      <div class="opts" id="f-akh">
         <label class="chk"><input type="checkbox" id="akh" checked> 키를 해시해서 쓰는 방식도 시도 (MD5·SHA-1·SHA-256·SHA-512(문자열))</label>
       </div>
     </div>
     <div class="field hidden" id="f-asalt">
-      <label for="asalt">솔트 (Salted__ 헤더가 없을 때만, 선택)</label>
+      <div class="fhead"><label for="asalt">솔트 (Salted__ 헤더가 없을 때만, 선택)</label></div>
       <input id="asalt" class="mono" spellcheck="false" autocomplete="off">
     </div>
   </section>
 
   <!-- 비밀번호 + 솔트 -->
-  <section class="panel" data-show="password">
+  <section class="group" data-show="password">
     <h2>비밀번호와 키 유도(KDF)</h2>
     <div class="field">
-      <label for="pw">비밀번호</label>
-      <div class="row">
-        <input id="pw" type="password" spellcheck="false" autocomplete="off">
-        <button class="btn" type="button" id="pw-eye" aria-label="비밀번호 보기">보기</button>
-        <select class="enc" id="pw-enc" aria-label="비밀번호 인코딩"></select>
+      <div class="fhead">
+        <label for="pw">비밀번호</label>
+        <div class="ftools">
+          <button class="btn sm" type="button" id="pw-eye" aria-label="비밀번호 보기">보기</button>
+          <select class="enc" id="pw-enc" aria-label="비밀번호 인코딩"></select>
+        </div>
       </div>
+      <input id="pw" type="password" spellcheck="false" autocomplete="off">
     </div>
     <div class="field">
-      <label for="salt">솔트</label>
-      <div class="row">
-        <input id="salt" class="mono" spellcheck="false" autocomplete="off" placeholder="암호문이 Salted__(U2FsdGVkX1…)로 시작하면 비워 두세요">
-        <select class="enc" id="salt-enc" aria-label="솔트 인코딩"></select>
+      <div class="fhead">
+        <label for="salt">솔트</label>
+        <div class="ftools"><select class="enc" id="salt-enc" aria-label="솔트 인코딩"></select></div>
       </div>
+      <input id="salt" class="mono" spellcheck="false" autocomplete="off" placeholder="암호문이 Salted__(U2FsdGVkX1…)로 시작하면 비워 두세요">
       <div class="hint" id="salt-hint"></div>
-      <div class="inline">
+      <div class="opts">
         <label class="chk"><input type="checkbox" id="saltpre"> 솔트가 암호문 앞에 붙어 있음 (솔트‖IV‖암호문)</label>
-        <input id="saltprefix" type="number" min="1" max="64" value="16" aria-label="솔트 길이"> 바이트
+        <span class="sub-opt"><input id="saltprefix" type="number" min="1" max="64" value="16" aria-label="솔트 길이"> 바이트</span>
       </div>
     </div>
     <div class="grid">
@@ -175,33 +250,33 @@
         <input id="iter" type="number" min="1" value="1">
       </div>
     </div>
-    <div class="grid hidden" id="f-scrypt" style="margin-top:14px">
+    <div class="grid hidden" id="f-scrypt">
       <div class="field"><label for="sn">scrypt N</label><input id="sn" type="number" min="2" value="16384"></div>
       <div class="field"><label for="sr">r</label><input id="sr" type="number" min="1" value="8"></div>
       <div class="field"><label for="sp">p</label><input id="sp" type="number" min="1" value="1"></div>
     </div>
-    <div class="grid" style="margin-top:14px">
+    <div class="grid">
       <div class="field">
         <label for="keylen">유도할 키 길이</label>
         <select id="keylen"></select>
       </div>
     </div>
-    <p class="note" id="kdf-note" style="margin-top:14px"></p>
+    <p class="note" id="kdf-note"></p>
   </section>
 
   <!-- RSA 개인키 -->
-  <section class="panel" data-show="rsa hybrid token" id="p-rsa">
+  <section class="group" data-show="rsa hybrid token" id="p-rsa">
     <h2>RSA 개인키</h2>
     <div class="field">
-      <label for="pem">개인키 (PEM 또는 base64/hex DER)</label>
-      <div class="row">
-        <textarea id="pem" class="mono" rows="5" spellcheck="false" autocomplete="off" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea>
-        <button class="btn" type="button" data-load="pem">파일 열기</button>
+      <div class="fhead">
+        <label for="pem">개인키 (PEM 또는 base64/hex DER)</label>
+        <div class="ftools"><button class="btn sm" type="button" data-load="pem">파일 열기</button></div>
       </div>
+      <textarea id="pem" class="mono" rows="5" spellcheck="false" autocomplete="off" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea>
       <div class="hint">PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2), 구형 암호화 PEM(Proc-Type: 4,ENCRYPTED), 공동·금융인증서 개인키 signPri.key(파일 열기) 지원</div>
     </div>
     <div class="grid">
-      <div class="field">
+      <div class="field" style="grid-column: span 2">
         <label for="pass">패스프레이즈 (암호화된 키·signPri.key는 인증서 비밀번호)</label>
         <input id="pass" type="password" autocomplete="off">
       </div>
@@ -219,20 +294,20 @@
   </section>
 
   <!-- 하이브리드: 암호화된 대칭키 -->
-  <section class="panel" data-show="hybrid">
+  <section class="group" data-show="hybrid">
     <h2>RSA로 암호화된 대칭키</h2>
     <div class="field">
-      <label for="enckey">암호화된 키</label>
-      <div class="row">
-        <textarea id="enckey" class="mono" rows="3" spellcheck="false" autocomplete="off"></textarea>
-        <select class="enc" id="enckey-enc" aria-label="암호화된 키 인코딩"></select>
+      <div class="fhead">
+        <label for="enckey">암호화된 키</label>
+        <div class="ftools"><select class="enc" id="enckey-enc" aria-label="암호화된 키 인코딩"></select></div>
       </div>
+      <textarea id="enckey" class="mono" rows="3" spellcheck="false" autocomplete="off"></textarea>
       <div class="hint" id="enckey-hint"></div>
     </div>
   </section>
 
   <!-- 대칭 파라미터 -->
-  <section class="panel" data-show="sym hybrid password">
+  <section class="group" data-show="sym hybrid password">
     <h2>대칭 암호 설정</h2>
     <div class="grid">
       <div class="field">
@@ -255,22 +330,24 @@
         </select>
       </div>
     </div>
-    <p class="note" id="alg-note" style="margin-top:14px"></p>
+    <p class="note" id="alg-note"></p>
   </section>
 
-  <section class="panel">
+  <section class="group">
     <h2 id="input-title">입력값</h2>
     <div class="field" data-show="sym">
-      <label for="key">대칭키</label>
-      <div class="row">
-        <input id="key" class="mono" type="password" spellcheck="false" autocomplete="off">
-        <button class="btn" type="button" id="key-eye" aria-label="키 보기">보기</button>
-        <select class="enc" id="key-enc" aria-label="키 인코딩"></select>
+      <div class="fhead">
+        <label for="key">대칭키</label>
+        <div class="ftools">
+          <button class="btn sm" type="button" id="key-eye" aria-label="키 보기">보기</button>
+          <select class="enc" id="key-enc" aria-label="키 인코딩"></select>
+        </div>
       </div>
+      <input id="key" class="mono" type="password" spellcheck="false" autocomplete="off">
       <div class="hint" id="key-hint"></div>
-      <div class="inline">
+      <div class="opts">
         <label for="keyhash">키 유도</label>
-        <select id="keyhash" style="padding:5px 8px">
+        <select id="keyhash">
           <option value="">없음 (입력값이 곧 키)</option>
           <option value="md5">MD5(입력값)</option>
           <option value="sha1">SHA-1(입력값)</option>
@@ -278,45 +355,45 @@
           <option value="sha384">SHA-384(입력값)</option>
           <option value="sha512">SHA-512(입력값)</option>
         </select>
-        <span id="f-khlen" class="hidden">앞 <input id="khlen" type="number" min="1" max="64" placeholder="자동" aria-label="해시 사용 길이"> 바이트만 사용</span>
+        <span id="f-khlen" class="sub-opt hidden">앞 <input id="khlen" type="number" min="1" max="64" placeholder="자동" aria-label="해시 사용 길이"> 바이트만 사용</span>
       </div>
     </div>
     <div class="field" data-show="sym hybrid password auto" id="f-iv">
-      <label for="iv" id="iv-label">IV</label>
-      <div class="row">
-        <input id="iv" class="mono" spellcheck="false" autocomplete="off">
-        <select class="enc" id="iv-enc" aria-label="IV 인코딩"></select>
+      <div class="fhead">
+        <label for="iv" id="iv-label">IV</label>
+        <div class="ftools"><select class="enc" id="iv-enc" aria-label="IV 인코딩"></select></div>
       </div>
+      <input id="iv" class="mono" spellcheck="false" autocomplete="off">
       <div class="hint" id="iv-hint"></div>
-      <div class="inline" data-show="sym hybrid password">
+      <div class="opts" data-show="sym hybrid password">
         <label class="chk"><input type="checkbox" id="ivpre"> IV가 암호문 앞에 붙어 있음</label>
-        <input id="ivprefix" type="number" min="1" max="64" value="16" aria-label="IV 길이"> 바이트
+        <span class="sub-opt"><input id="ivprefix" type="number" min="1" max="64" value="16" aria-label="IV 길이"> 바이트</span>
       </div>
     </div>
     <div class="field">
-      <label for="data">암호문</label>
-      <div class="row">
-        <textarea id="data" class="mono" rows="5" spellcheck="false" autocomplete="off"></textarea>
-        <div style="display:flex;flex-direction:column;gap:8px">
+      <div class="fhead">
+        <label for="data">암호문</label>
+        <div class="ftools">
+          <button class="btn sm" type="button" data-load="data">파일 열기</button>
           <select class="enc" id="data-enc" aria-label="암호문 인코딩"></select>
-          <button class="btn" type="button" data-load="data">파일 열기</button>
         </div>
       </div>
+      <textarea id="data" class="mono" rows="6" spellcheck="false" autocomplete="off"></textarea>
       <div class="hint" id="data-hint"></div>
-      <div class="inline" data-show="sym hybrid password rsa">
+      <div class="opts" data-show="sym hybrid password rsa">
         <label class="chk"><input type="checkbox" id="batch"> 여러 건 일괄 처리 (한 줄에 암호문 하나)</label>
         <label class="chk" data-show="sym hybrid"><input type="checkbox" id="usehmac"> 끝에 HMAC이 붙어 있음 (Encrypt-then-MAC 검증)</label>
       </div>
     </div>
     <div class="hidden" id="f-hmac">
       <div class="field">
-        <label for="hkey">HMAC 키</label>
-        <div class="row">
-          <input id="hkey" class="mono" type="password" spellcheck="false" autocomplete="off">
-          <select class="enc" id="hkey-enc" aria-label="HMAC 키 인코딩"></select>
+        <div class="fhead">
+          <label for="hkey">HMAC 키</label>
+          <div class="ftools"><select class="enc" id="hkey-enc" aria-label="HMAC 키 인코딩"></select></div>
         </div>
+        <input id="hkey" class="mono" type="password" spellcheck="false" autocomplete="off">
       </div>
-      <div class="grid" style="margin-bottom:14px">
+      <div class="grid" style="margin-top: var(--s4)">
         <div class="field"><label for="hhash">HMAC 해시</label>
           <select id="hhash"><option value="sha256">SHA-256</option><option value="sha1">SHA-1</option><option value="sha384">SHA-384</option><option value="sha512">SHA-512</option><option value="md5">MD5</option></select></div>
         <div class="field"><label for="hlen">HMAC 길이 (바이트)</label><input id="hlen" type="number" min="1" max="64" placeholder="해시 전체"></div>
@@ -326,32 +403,32 @@
     </div>
     <div data-show="sym hybrid password" id="f-aead">
       <div class="field" id="f-tag">
-        <label for="tag">인증 태그 (비우면 암호문 끝에서 분리)</label>
-        <div class="row">
-          <input id="tag" class="mono" spellcheck="false" autocomplete="off">
-          <select class="enc" id="tag-enc" aria-label="태그 인코딩"></select>
+        <div class="fhead">
+          <label for="tag">인증 태그 (비우면 암호문 끝에서 분리)</label>
+          <div class="ftools"><select class="enc" id="tag-enc" aria-label="태그 인코딩"></select></div>
         </div>
+        <input id="tag" class="mono" spellcheck="false" autocomplete="off">
         <div class="hint" id="tag-hint"></div>
       </div>
       <div class="field" id="f-tagpos">
-        <label for="tagpos">붙어 있는 태그 위치</label>
+        <div class="fhead"><label for="tagpos">붙어 있는 태그 위치</label></div>
         <select id="tagpos">
           <option value="end">암호문 끝 (IV‖암호문‖태그)</option>
           <option value="after-iv">IV 바로 뒤 (IV‖태그‖암호문)</option>
         </select>
       </div>
       <div class="field" id="f-taglen">
-        <label for="taglen">붙어 있는 태그 길이</label>
+        <div class="fhead"><label for="taglen">붙어 있는 태그 길이</label></div>
         <select id="taglen">
           <option>16</option><option>15</option><option>14</option><option>13</option><option>12</option><option>10</option><option>8</option><option>6</option><option>4</option>
         </select>
       </div>
       <div class="field" id="f-aad">
-        <label for="aad">AAD (선택)</label>
-        <div class="row">
-          <input id="aad" class="mono" spellcheck="false" autocomplete="off">
-          <select class="enc" id="aad-enc" aria-label="AAD 인코딩"></select>
+        <div class="fhead">
+          <label for="aad">AAD (선택)</label>
+          <div class="ftools"><select class="enc" id="aad-enc" aria-label="AAD 인코딩"></select></div>
         </div>
+        <input id="aad" class="mono" spellcheck="false" autocomplete="off">
       </div>
     </div>
     <div class="field hidden" id="f-counter">
@@ -359,38 +436,43 @@
       <input id="counter" type="number" min="0" value="0" style="max-width:160px">
       <div class="hint">12바이트·8바이트 nonce일 때만 사용합니다. 16바이트 IV(OpenSSL 방식)는 카운터가 IV 앞 4바이트에 들어 있습니다.</div>
     </div>
-    <div class="actions" style="margin-top:6px">
-      <button class="btn primary" type="button" id="run">복호화</button>
-      <button class="btn" type="button" id="clear">입력 지우기</button>
-    </div>
-    <div class="status" id="status" role="status" aria-live="polite"></div>
   </section>
+</div>
 
-  <section class="panel">
-    <div class="actions" style="justify-content:space-between;margin-bottom:10px">
-      <h2 style="margin:0">결과</h2>
-      <div class="actions">
-        <div class="seg" role="group" aria-label="출력 형식">
-          <button type="button" data-fmt="text" aria-pressed="true">텍스트</button>
-          <button type="button" data-fmt="hex" aria-pressed="false">Hex</button>
-          <button type="button" data-fmt="base64" aria-pressed="false">Base64</button>
-          <button type="button" data-fmt="hexdump" aria-pressed="false">Hexdump</button>
-        </div>
-        <button class="btn" type="button" id="unzip">압축 해제</button>
-        <button class="btn" type="button" id="copy">복사</button>
-        <button class="btn" type="button" id="download">파일로 저장</button>
+</div>
+
+<aside class="result-col surface" aria-label="실행과 결과">
+  <div class="runbar">
+    <button class="btn primary" type="button" id="run">복호화</button>
+    <button class="btn" type="button" id="clear">입력 지우기</button>
+    <div class="kbd">입력 칸 어디서나 <kbd>Ctrl</kbd> + <kbd>Enter</kbd>로 실행</div>
+  </div>
+  <div class="status" id="status" role="status" aria-live="polite"></div>
+  <section class="result">
+    <div class="result-head">
+      <h2>결과</h2>
+      <div class="seg" role="group" aria-label="출력 형식">
+        <button type="button" data-fmt="text" aria-pressed="true">텍스트</button>
+        <button type="button" data-fmt="hex" aria-pressed="false">Hex</button>
+        <button type="button" data-fmt="base64" aria-pressed="false">Base64</button>
+        <button type="button" data-fmt="hexdump" aria-pressed="false">Hexdump</button>
       </div>
     </div>
     <div id="auto-results" data-show="auto"></div>
-    <textarea id="out" class="mono" readonly rows="7" spellcheck="false"></textarea>
+    <textarea id="out" class="mono" readonly rows="10" spellcheck="false" aria-label="복호화 결과"></textarea>
     <div class="hint" id="out-hint"></div>
-    <div class="field hidden" id="f-reckey" style="margin-top:10px">
-      <label id="reckey-label">복원된 대칭키 (hex)</label>
-      <textarea id="reckey" class="mono" readonly rows="3" style="min-height:0"></textarea>
+    <div class="tools">
+      <button class="btn" type="button" id="copy">복사</button>
+      <button class="btn" type="button" id="download">파일로 저장</button>
+      <button class="btn" type="button" id="unzip">압축 해제</button>
+    </div>
+    <div class="field hidden" id="f-reckey">
+      <label for="reckey" id="reckey-label">복원된 대칭키 (hex)</label>
+      <textarea id="reckey" class="mono" readonly rows="3"></textarea>
     </div>
   </section>
-
-  <section class="panel">
+</aside>
+  <section class="surface help" aria-label="도움말">
     <details>
       <summary>지원 알고리즘과 입력 규칙</summary>
       <table>
@@ -409,6 +491,7 @@
         <tr><td>결과 해석</td><td>형식 감지(gzip·zlib·ZIP·PDF·PNG·JPEG·JSON 등), gzip·zlib 압축 해제, Hexdump 보기</td></tr>
         <tr><td>자동 탐색</td><td>알고리즘 13종 × 모드 × IV 위치(입력값·암호문 앞·0·키와 같은 값) × 키/암호문 인코딩, 비밀번호는 EVP_BytesToKey·PBKDF2 대표 조합을 시도합니다.</td></tr>
         <tr><td>인코딩</td><td>auto는 hex로 읽을 수 있으면 hex, 아니면 base64(base64url 포함)로 처리합니다. 문자열 키는 utf8을 고르세요.</td></tr>
+      </table>
       </table>
     </details>
   </section>
@@ -463,7 +546,7 @@
   const isStream = (a) => a in C.STREAM_CIPHERS;
   function refresh() {
     const alg = algSel.value, mode = $("mode").value, stream = isStream(alg);
-    const symVisible = state.tab !== "rsa" && state.tab !== "auto";
+    const symVisible = !["rsa", "auto", "token"].includes(state.tab);
     const block = C.BLOCK_CIPHERS[alg];
     $("f-mode").classList.toggle("hidden", stream);
     $("f-pad").classList.toggle("hidden", stream || !["ecb", "cbc"].includes(mode));
@@ -473,7 +556,7 @@
     $("f-tagpos").classList.toggle("hidden", !$("ivpre").checked);
     $("f-counter").classList.toggle("hidden", !symVisible || alg !== "chacha20");
     const noIv = alg === "rc4" || (!stream && mode === "ecb");
-    $("f-iv").classList.toggle("hidden", state.tab === "rsa" || (state.tab !== "auto" && noIv));
+    $("f-iv").classList.toggle("hidden", state.tab === "rsa" || state.tab === "token" || (state.tab !== "auto" && noIv));
     $("iv-label").textContent = state.tab === "auto" ? "IV (알면 입력 · 모르면 비워 두면 암호문 앞부분, 0, 키와 같은 값을 시도)"
       : ((stream || ["gcm", "ccm"].includes(mode)) ? "Nonce (IV)" : mode === "kw" ? "IV (비우면 A6A6A6A6A6A6A6A6)" : "IV")
       + (state.tab === "password" && mode !== "kw" ? " · 비우면 KDF에서 유도" : "");
