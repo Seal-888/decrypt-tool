@@ -6,7 +6,40 @@ IV, 암호문, 키를 넣으면 복호화하는 도구입니다. 같은 기능�
 - **HTML** (`web/decrypt.html`): 설치 없이 브라우저로 여는 단일 파일. 네트워크 연결 없이 동작합니다.
 
 RSA 개인키로 암호화된 대칭키를 먼저 풀고, 그 키로 본문을 복호화하는 **하이브리드** 방식과,
-비밀번호 + 솔트로 키를 만들어 복호화하는 **비밀번호** 방식(OpenSSL enc · CryptoJS 호환)도 지원합니다.
+비밀번호 + 솔트로 키를 만들어 복호화하는 **비밀번호** 방식(OpenSSL enc · CryptoJS 호환), Fernet·JWE **토큰**도 지원합니다.
+설정을 모를 때는 **자동 탐색**이 알고리즘·모드·IV 위치·인코딩 조합을 시도해 후보를 점수순으로 보여줍니다.
+
+## 빠르게 시작하기
+
+**HTML 버전 (설치 없음):** `web/decrypt.html` 파일 하나를 내려받아 브라우저(Chrome·Edge·Firefox)로 열면 됩니다. 인터넷 연결이 없어도 동작합니다.
+
+**CLI 버전:** Python 3.9 이상이 필요합니다.
+
+```powershell
+git clone https://github.com/Seal-888/decrypt-tool.git
+```
+
+```powershell
+cd decrypt-tool
+```
+
+```powershell
+pip install -r requirements.txt
+```
+
+```powershell
+python cli/decrypt.py sym -a aes -m cbc --iv-prefix auto -d @cipher.b64
+```
+
+`pip install .`로 설치하면 어느 폴더에서든 `decrypt-tool` 명령으로 실행할 수 있습니다.
+
+```powershell
+pip install .
+```
+
+```powershell
+decrypt-tool auto -d @cipher.b64
+```
 
 ## 지원 범위
 
@@ -20,6 +53,11 @@ RSA 개인키로 암호화된 대칭키를 먼저 풀고, 그 키로 본문을 �
 | 비밀번호 KDF | EVP_BytesToKey(MD5/SHA-1/256/384/512), PBKDF2(같은 해시), scrypt |
 | 비밀번호 형식 | OpenSSL `Salted__` 헤더(`U2FsdGVkX1...`) 자동 인식, 솔트 따로 입력, 솔트 없음(`-nosalt`) |
 | 개인키 형식 | PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2), DER |
+| 개인키 추가 형식 | 구형 암호화 PEM(`Proc-Type: 4,ENCRYPTED`), PBES2 + SEED/ARIA-CBC, 공동·금융인증서 개인키 `signPri.key`(seedCBCWithSHA1) |
+| 토큰 | Fernet, JWE Compact (alg: RSA-OAEP·RSA-OAEP-256·RSA1_5·dir·A128/192/256KW / enc: A128/192/256GCM·A128CBC-HS256·A192CBC-HS384·A256CBC-HS512 / zip=DEF) |
+| 키 유도 | 키 = MD5·SHA-1·SHA-256·SHA-384·SHA-512(입력값) |
+| 무결성 | HMAC 검증(Encrypt-then-MAC): 암호문 끝 HMAC을 복호화 전에 확인 |
+| 결과 해석 | 형식 감지(gzip·zlib·ZIP·PDF·PNG·JPEG·JSON·DER 등), gzip·zlib·deflate 압축 해제, hexdump |
 | 입력 인코딩 | auto(hex 우선, 아니면 base64/base64url), hex, base64, utf8 |
 
 - GCM·CCM·KW는 128비트 블록 알고리즘(AES, ARIA, SEED, SM4, Camellia)에서만 쓸 수 있습니다.
@@ -152,6 +190,73 @@ python cli/decrypt.py sym -a aria -m cbc --csv-column 3 --iv-column 2 --header -
 - 키·비밀번호는 한 번만 입력받고 모든 줄에 씁니다.
 - 텍스트 결과의 줄바꿈은 `\n`으로, UTF-8이 아닌 결과는 `hex:` 접두어를 붙여 출력합니다. `--out-format hex`로 모두 hex로 받을 수 있습니다.
 
+### 키 = 해시(문자열)
+
+레거시 코드에서 `key = SHA-256("비밀번호")`, `key = MD5("비밀번호")`처럼 문자열을 해시해 키로 쓰는 경우입니다.
+해시가 키보다 길면 알고리즘이 받는 가장 긴 길이만큼 앞부분을 씁니다(AES + SHA-1 → 앞 16바이트, AES + SHA-512 → 앞 32바이트). 길이를 정하려면 `--key-hash-len`을 씁니다.
+
+```powershell
+python cli/decrypt.py sym -a aes -m cbc -k "my-secret" --key-enc utf8 --key-hash sha256 -i @iv.hex -d @data.b64
+```
+
+자동 탐색(`auto`)은 키가 auto 인코딩이면 이 방식도 함께 시도합니다(`--no-key-hash`로 끔).
+
+### HMAC 검증 (Encrypt-then-MAC)
+
+`IV‖암호문‖HMAC` 형식처럼 끝에 HMAC이 붙어 있으면, 복호화 전에 HMAC을 먼저 확인합니다. 틀리면 복호화하지 않습니다.
+
+```powershell
+python cli/decrypt.py sym -a aes -m cbc --iv-prefix 16 --hmac-key @mac_key.hex --hmac-hash sha256 -d @data.b64
+```
+
+| 옵션 | 의미 |
+|---|---|
+| `--hmac-hash` | sha256(기본), sha1, sha384, sha512, md5 |
+| `--hmac-len` | 끝에 붙은 HMAC 길이. 기본은 해시 전체 길이(SHA-256이면 32) |
+| `--hmac-scope` | HMAC 계산 범위. `all`=HMAC 앞의 입력 전체(기본), `iv-ct`=IV+암호문, `ct`=암호문만 |
+
+### 토큰 (Fernet · JWE)
+
+```powershell
+python cli/decrypt.py fernet -k @fernet.key -d @token.txt
+```
+
+```powershell
+python cli/decrypt.py jwe --private-key @private.pem -d @token.jwe --show-header
+```
+
+```powershell
+python cli/decrypt.py jwe -k @aes256.key -d @token.jwe
+```
+
+- Fernet은 토큰 생성 시각을 함께 보여줍니다. `--ttl 3600`을 주면 만료된 토큰을 오류로 처리합니다.
+- JWE는 헤더의 `alg`가 RSA 계열이면 `--private-key`, `dir`·`A128KW`·`A192KW`·`A256KW`면 `-k`를 씁니다. 3부분짜리 JWT(JWS)는 서명이라 복호화 대상이 아닙니다.
+
+### 공동·금융인증서 개인키 (signPri.key)
+
+공동인증서(구 공인인증서) 폴더의 `signPri.key`, `kmPri.key`를 인증서 비밀번호로 풀어 RSA 개인키로 씁니다.
+
+```powershell
+python cli/decrypt.py rsa --private-key @signPri.key --passphrase - --rsa-padding pkcs1v15 -d @data.b64
+```
+
+- 지원 형식: seedCBCWithSHA1(OID 1.2.410.200004.1.15)과 PBES2(PBKDF2 + SEED-CBC). KISA 공개 규격대로 만든 표본으로 검증했고, 실제 발급 인증서 파일로는 시험하지 않았습니다.
+- 인증서 비밀번호는 `--passphrase -`로 프롬프트 입력을 권합니다.
+
+### 결과 해석 (형식·압축·hexdump)
+
+단건 복호화 뒤 결과가 어떤 형식인지 stderr에 알려줍니다(예: `[i] 결과 형식: gzip 압축 (--decompress로 풀 수 있습니다)`).
+
+```powershell
+python cli/decrypt.py sym -k @key.hex -i @iv.hex -d @data.b64 --decompress -o result.json
+```
+
+```powershell
+python cli/decrypt.py sym -k @key.hex -i @iv.hex -d @data.b64 --out-format hexdump
+```
+
+`--decompress`만 쓰면 gzip·zlib을 자동 판별합니다. raw deflate는 `--decompress deflate`입니다.
+
 ### 입력 규칙
 
 | 형태 | 의미 |
@@ -169,6 +274,10 @@ python cli/decrypt.py sym -a aria -m cbc --csv-column 3 --iv-column 2 --header -
 - 자동 탐색 탭은 CLI `auto`와 같은 규칙으로 후보를 찾고, "이 설정으로 복호화"를 누르면 해당 탭으로 설정을 옮겨 바로 복호화합니다.
 - "IV가 암호문 앞에 붙어 있음", "여러 건 일괄 처리(한 줄에 하나)"를 체크해 CLI의 `--iv-prefix`, `--lines`와 같은 처리를 할 수 있습니다.
 
+- 토큰 탭은 Fernet·JWE를 자동 구분하고, JWE의 alg가 RSA면 개인키 입력란을 보여줍니다.
+- 대칭키 탭의 "키 유도"로 키 = 해시(입력값) 방식을, "끝에 HMAC이 붙어 있음"으로 HMAC 검증을 씁니다.
+- 결과 칸은 형식(gzip·JSON 등)을 알려주고, "압축 해제"·"Hexdump" 버튼으로 결과를 해석합니다.
+- 공동·금융인증서 `signPri.key`는 RSA 개인키의 "파일 열기"로 불러오고 인증서 비밀번호를 패스프레이즈에 넣습니다.
 - 엔진(`web/decrypt-core.js`)은 순수 JavaScript로 구현했고, 외부 라이브러리를 쓰지 않습니다.
 - CSP(`connect-src 'none'`)로 외부 연결을 막아 두었습니다. 입력한 키와 데이터는 페이지 밖으로 나가지 않습니다.
 - WebCrypto가 있으면 해시·PBKDF2 계산에만 쓰고, 없으면(예: `http://` 사내 서버) 순수 JS로 계산합니다.
@@ -189,6 +298,7 @@ CLI와 HTML 엔진이 같은 벡터를 모두 복호화하는지 확인합니다
 - Node.js 내장 crypto(OpenSSL): AES, ARIA, Camellia, SM4, 3DES, GCM, CCM, KW, ChaCha20 계열, RSA
 - Python `cryptography` 네이티브 API: SEED, Blowfish, IDEA, DES, RC4
 - 실제 `openssl enc` 결과(`tests/fixtures/openssl_enc.json`, OpenSSL 3.5로 생성): 비밀번호 방식 26건. 복호화 결과뿐 아니라 유도된 키·IV까지 OpenSSL 출력과 비교합니다. 다시 만들려면 `python tests/gen_openssl_fixtures.py`
+- 추가 기능(`tests/gen_extra_cases.py`): Fernet은 `cryptography.fernet`, JWE는 RFC 7516/7518 절차를 `cryptography` 기본 연산으로 조립해 만든 토큰, 구형 암호화 PEM·PBES2+ARIA 개인키는 OpenSSL(Node)이 만든 키로 검증합니다.
 - 자동 탐색·IV 위치(`tests/gen_auto_cases.py`): 알려진 설정으로 암호화한 19건에서 기대한 설정이 1순위인지, JS 엔진이 Python과 같은 순위·점수를 내는지 비교합니다.
 - 공개 표준 벡터: RFC 7914(scrypt), FIPS 197, RFC 5794(ARIA), RFC 4269(SEED), RFC 3713(Camellia), SM4 표준, XChaCha20 초안
 
@@ -198,7 +308,8 @@ python tests/run_all.py
 
 ## 제한 사항
 
-- HTML 버전은 구형 OpenSSL 암호화 PEM(`Proc-Type: 4,ENCRYPTED`)을 읽지 못합니다. `openssl pkcs8 -topk8`로 PKCS#8로 바꾸거나 CLI를 쓰세요.
+- JWE의 ECDH-ES·PBES2 키 관리 방식과 JSON Serialization은 지원하지 않습니다.
+- 자동 탐색은 키를 아는 경우의 설정 조합만 시도합니다. 키·비밀번호를 모르는 암호문을 푸는 기능은 없습니다.
 - Argon2, bcrypt 기반 KDF는 지원하지 않습니다.
 - HTML 버전의 scrypt는 메모리 512MB(N·r 기준) 이하만 처리합니다. 더 큰 값은 CLI를 쓰세요.
 - HTML 엔진의 GCM·RSA는 BigInt로 계산합니다. 수십 MB 이상의 큰 데이터는 CLI가 빠릅니다.

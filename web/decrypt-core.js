@@ -900,11 +900,18 @@
     rsa: "1.2.840.113549.1.1.1", pbes2: "1.2.840.113549.1.5.13", pbkdf2: "1.2.840.113549.1.5.12",
     hmacSha1: "1.2.840.113549.2.7", hmacSha224: "1.2.840.113549.2.8", hmacSha256: "1.2.840.113549.2.9", hmacSha384: "1.2.840.113549.2.10", hmacSha512: "1.2.840.113549.2.11",
     aes128cbc: "2.16.840.1.101.3.4.1.2", aes192cbc: "2.16.840.1.101.3.4.1.22", aes256cbc: "2.16.840.1.101.3.4.1.42", desEde3cbc: "1.2.840.113549.3.7",
+    seedCbc: "1.2.410.200004.1.4", seedCbcSha1: "1.2.410.200004.1.15",
+    aria128cbc: "1.2.410.200046.1.1.2", aria192cbc: "1.2.410.200046.1.1.7", aria256cbc: "1.2.410.200046.1.1.12",
   };
   function pemToDer(text) {
     const t = text.trim();
-    if (/Proc-Type:\s*4,ENCRYPTED/i.test(t)) fail("구형 OpenSSL 암호화 PEM(Proc-Type: 4,ENCRYPTED)은 HTML 버전에서 지원하지 않습니다. 'openssl pkcs8 -topk8'로 변환하거나 CLI를 쓰세요.");
     const m = t.match(/-----BEGIN ([A-Z ]+)-----([\s\S]*?)-----END \1-----/);
+    if (m && /Proc-Type:\s*4,ENCRYPTED/i.test(m[2])) {   // 구형 OpenSSL 암호화 PEM
+      const dek = m[2].match(/DEK-Info:\s*([A-Za-z0-9-]+)\s*,\s*([0-9A-Fa-f]+)/);
+      if (!dek) fail("암호화된 PEM에 DEK-Info 헤더가 없습니다.");
+      const body = m[2].replace(/^[A-Za-z-]+:.*$/gm, "").replace(/\s+/g, "");
+      return { label: m[1], der: fromB64(body), dek: { cipher: dek[1].toUpperCase(), iv: fromHex(dek[2]) } };
+    }
     if (m) return { label: m[1], der: fromB64(m[2].replace(/\s+/g, "")) };
     try { return { label: null, der: decode(t, "auto", "개인키") }; } catch (e) { fail("개인키 형식을 인식할 수 없습니다. PEM(-----BEGIN ... KEY-----) 또는 DER(base64/hex)을 넣어주세요."); }
   }
@@ -1064,7 +1071,16 @@
   async function decryptPkcs8(der, passphrase) {
     const root = parseDer(der).children();
     const algId = root[0].children();
-    if (oidStr(algId[0].body) !== OID.pbes2) fail("PBES2 이외의 암호화된 개인키 형식은 지원하지 않습니다. CLI 버전을 쓰세요.");
+    const algOid = oidStr(algId[0].body);
+    if (algOid === OID.seedCbcSha1) {   // NPKI signPri.key: PBKDF1-SHA1 + SEED-CBC
+      const [saltN, iterN] = algId[1].children();
+      const iter = iterN.body.reduce((a, x) => a * 256 + x, 0);
+      let dk = sha1(concat(utf8(passphrase), saltN.body));
+      for (let i = 1; i < iter; i++) dk = sha1(dk);
+      try { return symDecrypt("seed", dk.slice(0, 16), sha1(dk.slice(16, 20)).slice(0, 16), root[1].body, { mode: "cbc" }); }
+      catch (e) { fail("개인키 패스프레이즈가 틀렸습니다."); }
+    }
+    if (algOid !== OID.pbes2) fail(`지원하지 않는 암호화 개인키 형식입니다 (OID ${algOid}).`);
     const [kdf, enc] = algId[1].children();
     const kdfP = kdf.children();
     if (oidStr(kdfP[0].body) !== OID.pbkdf2) fail("PBKDF2 이외의 KDF는 지원하지 않습니다.");
@@ -1081,7 +1097,8 @@
     }
     const encP = enc.children();
     const encOid = oidStr(encP[0].body), iv = encP[1].body;
-    const cipher = { [OID.aes128cbc]: ["aes", 16], [OID.aes192cbc]: ["aes", 24], [OID.aes256cbc]: ["aes", 32], [OID.desEde3cbc]: ["3des", 24] }[encOid];
+    const cipher = { [OID.aes128cbc]: ["aes", 16], [OID.aes192cbc]: ["aes", 24], [OID.aes256cbc]: ["aes", 32], [OID.desEde3cbc]: ["3des", 24],
+      [OID.seedCbc]: ["seed", 16], [OID.aria128cbc]: ["aria", 16], [OID.aria192cbc]: ["aria", 24], [OID.aria256cbc]: ["aria", 32] }[encOid];
     if (!cipher) fail(`지원하지 않는 개인키 암호화 알고리즘: ${encOid}`);
     const dk = await pbkdf2(prf, utf8(passphrase), salt, iter, keyLenField || cipher[1]);
     try {
@@ -1092,7 +1109,21 @@
   }
   /** PEM/DER → { n, e, d, p, q, dp, dq, qi, k } (BigInt) */
   async function loadPrivateKey(text, passphrase = "") {
-    let { label, der } = pemToDer(text);
+    let { label, der, dek } = pemToDer(text);
+    if (dek) {
+      if (!passphrase) fail("암호로 보호된 개인키입니다(Proc-Type: 4,ENCRYPTED). 패스프레이즈를 입력하세요.");
+      const m = dek.cipher.match(/^(AES|ARIA|CAMELLIA)-(128|192|256)-CBC$/);
+      const c = m ? [m[1].toLowerCase(), Number(m[2]) / 8] : { "DES-EDE3-CBC": ["3des", 24], "DES-CBC": ["des", 8], "SEED-CBC": ["seed", 16] }[dek.cipher];
+      if (!c) fail(`지원하지 않는 PEM 암호화 방식: ${dek.cipher}`);
+      const key = evpBytesToKey(utf8(passphrase), dek.iv.subarray(0, 8), c[1], "md5", 1);
+      try { der = symDecrypt(c[0], key, dek.iv, der, { mode: "cbc" }); } catch (e) { fail("개인키 패스프레이즈가 틀렸습니다."); }
+    }
+    if (!label && !dek) {   // 바이너리 DER: EncryptedPrivateKeyInfo(예: NPKI signPri.key)인지 확인
+      try {
+        const top = parseDer(der).children();
+        if (top.length === 2 && top[0].tag === 0x30 && top[1].tag === 0x04) label = "ENCRYPTED PRIVATE KEY";
+      } catch (e) { /* 아래에서 처리 */ }
+    }
     if (label === "ENCRYPTED PRIVATE KEY") {
       if (!passphrase) fail("암호로 보호된 개인키입니다. 패스프레이즈를 입력하세요.");
       der = await decryptPkcs8(der, passphrase);
@@ -1274,6 +1305,140 @@
       }
       throw e;
     }
+  }
+
+  // ============================================================ 키 = 해시(문자열) (레거시 키 유도)
+  const KEY_HASHES = ["md5", "sha1", "sha256", "sha384", "sha512"];
+  const hashSync = (name, data) => HASHES[KDF_HASHES[name]].fn(data);
+  const keySizes = (alg) => (alg in BLOCK_CIPHERS ? BLOCK_CIPHERS[alg].keys : alg === "rc4" ? Array.from({ length: 256 }, (_, i) => i + 1) : [32]);
+  /** 키 = HASH(raw)[:n]. n이 없으면 해시 길이 이하에서 알고리즘이 받는 가장 긴 키 길이 */
+  function hashKey(alg, raw, hash, n) {
+    if (!KDF_HASHES[hash]) fail(`알 수 없는 해시: ${hash}`);
+    const d = hashSync(hash, raw);
+    if (!n) {
+      const fits = keySizes(alg).filter((k) => k <= d.length);
+      if (!fits.length) fail(`${hash} 출력(${d.length}바이트)이 ${alg.toUpperCase()} 키로 쓰기에 짧습니다.`);
+      n = Math.max(...fits);
+    }
+    if (n > d.length) fail(`키 해시 길이 ${n}이 ${hash} 출력 길이(${d.length})보다 깁니다.`);
+    return d.slice(0, n);
+  }
+  /** 자동 탐색용: 문자열 키를 해시해 쓰는 흔한 방식들 */
+  function keyHashVariants(raw) {
+    const s256 = hashSync("sha256", raw);
+    return [["md5(utf8)", hashSync("md5", raw)], ["sha1(utf8)[:16]", hashSync("sha1", raw).slice(0, 16)], ["sha256(utf8)", s256],
+      ["sha256(utf8)[:16]", s256.slice(0, 16)], ["sha512(utf8)[:32]", hashSync("sha512", raw).slice(0, 32)]];
+  }
+
+  // ============================================================ HMAC 검증 (Encrypt-then-MAC)
+  const HMAC_SCOPES = ["all", "iv-ct", "ct"];
+  function hmacVerify(hash, key, msg, mac) {
+    if (!mac.length) fail("HMAC 값이 비어 있습니다.");
+    const want = hmacJs(KDF_HASHES[hash], key, msg).subarray(0, mac.length);
+    if (!ctEq(want, mac)) fail("HMAC 검증 실패: HMAC 키·해시·범위가 맞지 않거나 데이터가 변조됐습니다. 복호화하지 않았습니다.");
+  }
+  const hmacLen = (hash) => ({ md5: 16, sha1: 20, sha256: 32, sha384: 48, sha512: 64 }[hash]);
+
+  // ============================================================ 결과 해석 (형식 감지·압축 해제·hexdump)
+  function detectFormat(p) {
+    if (!p.length) return "빈 데이터";
+    const sigs = [[[0x1f, 0x8b], "gzip 압축"], [[0x50, 0x4b, 3, 4], "ZIP (xlsx·docx·jar 포함)"], [[0x25, 0x50, 0x44, 0x46], "PDF"],
+      [[0x89, 0x50, 0x4e, 0x47], "PNG 이미지"], [[0xff, 0xd8, 0xff], "JPEG 이미지"], [[0x47, 0x49, 0x46, 0x38], "GIF 이미지"],
+      [[0x30, 0x82], "DER(ASN.1) 구조 — 키·인증서일 수 있음"], [[0x37, 0x7a, 0xbc, 0xaf], "7z 압축"]];
+    for (const [sig, name] of sigs) if (sig.every((x, i) => p[i] === x)) return name;
+    if (p.length >= 2 && p[0] === 0x78 && [0x01, 0x5e, 0x9c, 0xda].includes(p[1]) && (p[0] * 256 + p[1]) % 31 === 0) return "zlib 압축";
+    if (textScore(p) >= 0.95) {
+      let i = 0;
+      while (i < p.length && [9, 10, 13, 32].includes(p[i])) i++;
+      if (p[i] === 0x7b || p[i] === 0x5b) return "JSON 텍스트";
+      if (p[i] === 0x3c) return "XML/HTML 텍스트";
+      return "UTF-8 텍스트";
+    }
+    return "바이너리";
+  }
+  /** 압축 해제 (브라우저·Node 18+의 DecompressionStream). kind: auto | gzip | zlib | deflate */
+  async function decompress(p, kind = "auto") {
+    if (kind === "auto") {
+      const f = detectFormat(p);
+      kind = f.startsWith("gzip") ? "gzip" : f.startsWith("zlib") ? "zlib" : null;
+      if (!kind) fail("gzip·zlib 압축 데이터가 아닙니다. raw deflate면 'deflate'를 고르세요.");
+    }
+    if (typeof DecompressionStream === "undefined") fail("이 브라우저는 압축 해제(DecompressionStream)를 지원하지 않습니다. CLI의 --decompress를 쓰세요.");
+    const fmt = { gzip: "gzip", zlib: "deflate", deflate: "deflate-raw" }[kind];
+    try {
+      const stream = new Blob([p]).stream().pipeThrough(new DecompressionStream(fmt));
+      return { data: new Uint8Array(await new Response(stream).arrayBuffer()), kind };
+    } catch (e) {
+      fail(`${kind} 압축 해제 실패: 데이터가 손상됐거나 형식이 다릅니다.`);
+    }
+  }
+  function hexdump(p) {
+    const lines = [];
+    for (let i = 0; i < p.length; i += 16) {
+      const c = p.subarray(i, i + 16);
+      let hx = Array.from(c, (b) => b.toString(16).padStart(2, "0")).join(" ");
+      if (c.length > 8) hx = hx.slice(0, 23) + " " + hx.slice(23);
+      const asc = Array.from(c, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : ".")).join("");
+      lines.push(`${i.toString(16).padStart(8, "0")}  ${hx.padEnd(48)}  |${asc}|`);
+    }
+    return lines.join("\n");
+  }
+
+  // ============================================================ 토큰 (Fernet · JWE)
+  const b64url = (s) => { try { return fromB64(s.replace(/\s+/g, "")); } catch (e) { fail("base64url 값을 해석할 수 없습니다."); } };
+  /** Fernet 토큰 → { plain, timestamp(UNIX초) }. key: 32바이트 */
+  function fernetDecrypt(key, token) {
+    if (key.length !== 32) fail(`Fernet 키는 32바이트(base64url 44자)여야 합니다 (현재 ${key.length}바이트).`);
+    const t = b64url(token);
+    if (t.length < 73 || t[0] !== 0x80) fail("Fernet 토큰이 아닙니다 (버전 바이트 0x80, 최소 길이 확인).");
+    hmacVerify("sha256", key.subarray(0, 16), t.subarray(0, t.length - 32), t.subarray(t.length - 32));
+    let ts = 0;
+    for (let i = 1; i < 9; i++) ts = ts * 256 + t[i];
+    return { plain: symDecrypt("aes", key.subarray(16), t.subarray(9, 25), t.subarray(25, t.length - 32), { mode: "cbc" }), timestamp: ts };
+  }
+  const JWE_ALGS = ["RSA-OAEP", "RSA-OAEP-256", "RSA1_5", "dir", "A128KW", "A192KW", "A256KW"];
+  const JWE_ENCS = ["A128GCM", "A192GCM", "A256GCM", "A128CBC-HS256", "A192CBC-HS384", "A256CBC-HS512"];
+  function jweHeader(token) {
+    const parts = token.replace(/\s+/g, "").split(".");
+    if (parts.length !== 5) fail("JWE Compact 형식(점으로 구분된 5부분)이 아닙니다. 3부분이면 JWS(서명)라 복호화 대상이 아닙니다.");
+    try { return JSON.parse(utf8dec(b64url(parts[0]))); } catch (e) { fail("JWE 헤더(JSON)를 읽을 수 없습니다."); }
+  }
+  /** JWE Compact → { plain, header }. opts: { key (대칭), rsaKey (loadPrivateKey 결과) } */
+  async function jweDecrypt(token, opts = {}) {
+    const parts = token.replace(/\s+/g, "").split(".");
+    const header = jweHeader(token), { alg, enc } = header;
+    if (!JWE_ALGS.includes(alg)) fail(`지원하지 않는 JWE alg: ${alg} (지원: ${JWE_ALGS.join(", ")})`);
+    if (!JWE_ENCS.includes(enc)) fail(`지원하지 않는 JWE enc: ${enc} (지원: ${JWE_ENCS.join(", ")})`);
+    const [ek, iv, ct, tag] = parts.slice(1).map(b64url);
+    let cek;
+    if (alg.startsWith("RSA")) {
+      if (!opts.rsaKey) fail(`alg ${alg}는 RSA 개인키가 필요합니다.`);
+      cek = await rsaDecrypt(opts.rsaKey, ek, { "RSA-OAEP": "oaep-sha1", "RSA-OAEP-256": "oaep-sha256", RSA1_5: "pkcs1v15" }[alg]);
+    } else {
+      if (!opts.key) fail(`alg ${alg}는 대칭키가 필요합니다.`);
+      if (alg === "dir") cek = opts.key;
+      else {
+        const want = Number(alg.slice(1, 4)) / 8;
+        if (opts.key.length !== want) fail(`${alg} 키는 ${want}바이트여야 합니다 (현재 ${opts.key.length}바이트).`);
+        cek = symDecrypt("aes", opts.key, u8(0), ek, { mode: "kw" });
+      }
+    }
+    const aad = utf8(parts[0]);
+    let plain;
+    if (enc.endsWith("GCM")) {
+      const n = Number(enc.slice(1, 4)) / 8;
+      if (cek.length !== n) fail(`${enc} 콘텐츠 키(CEK)는 ${n}바이트여야 합니다 (현재 ${cek.length}).`);
+      plain = symDecrypt("aes", cek, iv, ct, { mode: "gcm", tag, aad });
+    } else {
+      const n = Number(enc.slice(1, 4)) / 8;
+      if (cek.length !== 2 * n) fail(`${enc} 콘텐츠 키(CEK)는 ${2 * n}바이트여야 합니다 (현재 ${cek.length}).`);
+      if (tag.length !== n) fail(`${enc} 인증 태그는 ${n}바이트여야 합니다 (현재 ${tag.length}).`);
+      const al = toBytes(BigInt(aad.length * 8), 8);
+      hmacVerify("sha" + enc.slice(-3), cek.subarray(0, n), concat(aad, iv, ct, al), tag);
+      plain = symDecrypt("aes", cek.subarray(n), iv, ct, { mode: "cbc" });
+    }
+    if (header.zip === "DEF") plain = (await decompress(plain, "deflate")).data;
+    return { plain, header };
   }
 
   // ============================================================ 데이터 배치 (IV·태그가 암호문에 붙어 있는 경우)
@@ -1466,7 +1631,9 @@
     const cmd = [r.kind === "key" ? "sym" : "password", "-a", r.alg];
     if (r.mode) cmd.push("-m", r.mode);
     if (r.padding && r.padding !== "pkcs7") cmd.push("-p", r.padding);
-    if (r.kind === "key") cmd.push("--key-enc", r.keyEnc);
+    const kh = r.kind === "key" && r.keyEnc.match(/^(\w+)\((\w+)\)(?:\[:(\d+)\])?$/);
+    if (kh) cmd.push("--key-enc", kh[2], "--key-hash", kh[1], ...(kh[3] ? ["--key-hash-len", kh[3]] : []));
+    else if (r.kind === "key") cmd.push("--key-enc", r.keyEnc);
     else cmd.push("--kdf", r.kdf, "--hash", r.hash, "--iter", String(r.iter), "--key-len", String(r.keyLen));
     if (r.dataEnc !== "binary") cmd.push("--data-enc", r.dataEnc);
     if (r.ivSrc === "prefix") { cmd.push("--iv-prefix", String(r.ivLen)); if (r.tagPos === "after-iv") cmd.push("--tag-pos", "after-iv"); }
@@ -1494,6 +1661,8 @@
     symDecrypt, loadPrivateKey, rsaDecrypt,
     passwordDecrypt, splitSalted, derivedIvLen, KDFS, KDF_HASHES, DEFAULT_KEY_LEN,
     TAG_POSITIONS, isAead, naturalIvLen, splitLayout, autoSearch, autoDescribe, autoCommand, textScore, variants,
+    KEY_HASHES, hashKey, keyHashVariants, HMAC_SCOPES, hmacVerify, hmacLen, detectFormat, decompress, hexdump,
+    fernetDecrypt, jweDecrypt, jweHeader, b64url, JWE_ALGS, JWE_ENCS,
     _internal: { AES, ARIA, SEED, SM4, CAMELLIA, DES, BLOWFISH, IDEA, hchacha, poly1305, md5, sha1, sha256, sha512, hmacJs, pbkdf2, evpBytesToKey, scrypt },
   };
 });

@@ -10,6 +10,8 @@ decrypt-tool CLI: IV + 암호문 + 키로 복호화하는 도구.
   password  비밀번호 + 솔트로 키(와 IV)를 유도해 복호화
             OpenSSL enc / CryptoJS 의 "Salted__" 형식은 솔트를 자동으로 읽습니다.
             KDF: EVP_BytesToKey(MD5/SHA), PBKDF2, scrypt
+  fernet  Fernet 토큰 복호화 (Python cryptography.fernet)
+  jwe     JWE 토큰 복호화 (RSA-OAEP / dir / AES Key Wrap + AES-GCM / AES-CBC-HMAC)
   auto    설정을 모를 때 알고리즘·모드·IV 위치·인코딩·KDF 조합을 시도해 후보를 점수순으로 제시
   list    지원 알고리즘·모드 목록
 
@@ -48,7 +50,7 @@ except ImportError:  # pragma: no cover
 
 from aria import ARIA
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 
 class DecryptError(Exception):
@@ -365,6 +367,94 @@ def sym_decrypt(alg, key, iv, data, *, mode="cbc", padding="pkcs7", tag=None, aa
 RSA_PADDINGS = ("oaep-sha1", "oaep-sha256", "oaep-sha384", "oaep-sha512", "pkcs1v15")
 
 
+def _der(buf: bytes, pos: int = 0):
+    """DER 한 요소 → (tag, 본문 시작, 본문 끝)."""
+    if pos + 2 > len(buf):
+        raise DecryptError("DER 구조가 올바르지 않습니다.")
+    tag, n, off = buf[pos], buf[pos + 1], pos + 2
+    if n & 0x80:
+        k = n & 0x7F
+        n = int.from_bytes(buf[off:off + k], "big")
+        off += k
+    if off + n > len(buf):
+        raise DecryptError("DER 구조가 올바르지 않습니다.")
+    return tag, off, off + n
+
+
+def _der_children(buf: bytes, start: int, end: int):
+    out, p = [], start
+    while p < end:
+        t, s, e = _der(buf, p)
+        out.append((t, s, e))
+        p = e
+    return out
+
+
+def _oid(b: bytes) -> str:
+    parts, v = [b[0] // 40, b[0] % 40], 0
+    for x in b[1:]:
+        v = (v << 7) | (x & 0x7F)
+        if not x & 0x80:
+            parts.append(v)
+            v = 0
+    return ".".join(map(str, parts))
+
+
+OID_SEED_CBC_SHA1 = "1.2.410.200004.1.15"   # NPKI signPri.key (KISA): PBKDF1-SHA1 + SEED-CBC
+OID_PBES2 = "1.2.840.113549.1.5.13"
+PBES2_CIPHERS = {"2.16.840.1.101.3.4.1.2": ("aes", 16), "2.16.840.1.101.3.4.1.22": ("aes", 24),
+                 "2.16.840.1.101.3.4.1.42": ("aes", 32), "1.2.840.113549.3.7": ("3des", 24),
+                 "1.2.410.200004.1.4": ("seed", 16), "1.2.410.200046.1.1.2": ("aria", 16),
+                 "1.2.410.200046.1.1.7": ("aria", 24), "1.2.410.200046.1.1.12": ("aria", 32)}
+PBES2_PRFS = {"1.2.840.113549.2.7": "sha1", "1.2.840.113549.2.9": "sha256", "1.2.840.113549.2.10": "sha384",
+              "1.2.840.113549.2.11": "sha512"}
+
+
+def decrypt_encrypted_pkcs8(der: bytes, password: bytes) -> bytes:
+    """cryptography가 못 읽는 암호화 PKCS#8 → 평문 PKCS#8 DER.
+    NPKI 공동·금융인증서 signPri.key(seedCBCWithSHA1)와 PBES2 + SEED/ARIA-CBC를 처리합니다."""
+    _, s, e = _der(der)
+    alg, data = _der_children(der, s, e)[:2]
+    alg_parts = _der_children(der, alg[1], alg[2])
+    oid = _oid(der[alg_parts[0][1]:alg_parts[0][2]])
+    body = der[data[1]:data[2]]
+    if oid == OID_SEED_CBC_SHA1:
+        salt_n, iter_n = _der_children(der, alg_parts[1][1], alg_parts[1][2])[:2]
+        salt, it = der[salt_n[1]:salt_n[2]], int.from_bytes(der[iter_n[1]:iter_n[2]], "big")
+        dk = hashlib.sha1(password + salt).digest()   # PBKDF1-SHA1
+        for _ in range(it - 1):
+            dk = hashlib.sha1(dk).digest()
+        alg_name, key, iv = "seed", dk[:16], hashlib.sha1(dk[16:20]).digest()[:16]
+    elif oid == OID_PBES2:
+        kdf, enc = _der_children(der, alg_parts[1][1], alg_parts[1][2])[:2]
+        kdf_parts = _der_children(der, kdf[1], kdf[2])
+        kp = _der_children(der, kdf_parts[1][1], kdf_parts[1][2])
+        salt, it = der[kp[0][1]:kp[0][2]], int.from_bytes(der[kp[1][1]:kp[1][2]], "big")
+        prf, key_len = "sha1", None
+        for t, a, b in kp[2:]:
+            if t == 0x02:
+                key_len = int.from_bytes(der[a:b], "big")
+            elif t == 0x30:
+                _, os_, oe = _der_children(der, a, b)[0]
+                p_oid = _oid(der[os_:oe])
+                if p_oid not in PBES2_PRFS:
+                    raise DecryptError(f"지원하지 않는 PRF: {p_oid}")
+                prf = PBES2_PRFS[p_oid]
+        enc_parts = _der_children(der, enc[1], enc[2])
+        e_oid = _oid(der[enc_parts[0][1]:enc_parts[0][2]])
+        if e_oid not in PBES2_CIPHERS:
+            raise DecryptError(f"지원하지 않는 개인키 암호화 알고리즘: {e_oid}")
+        alg_name, klen = PBES2_CIPHERS[e_oid]
+        iv = der[enc_parts[1][1]:enc_parts[1][2]]
+        key = hashlib.pbkdf2_hmac(prf, password, salt, it, key_len or klen)
+    else:
+        raise DecryptError(f"지원하지 않는 암호화 개인키 형식입니다 (OID {oid}).")
+    try:
+        return sym_decrypt(alg_name, key, iv, body, mode="cbc")
+    except DecryptError:
+        raise DecryptError("개인키 패스프레이즈가 틀렸습니다.")
+
+
 def load_private_key(blob: bytes, passphrase: bytes | None) -> RSAPrivateKey:
     loaders = (serialization.load_pem_private_key, serialization.load_der_private_key)
     last = None
@@ -374,10 +464,26 @@ def load_private_key(blob: bytes, passphrase: bytes | None) -> RSAPrivateKey:
             break
         except TypeError:
             raise DecryptError("암호로 보호된 개인키입니다. --passphrase를 지정하세요 ('-'면 프롬프트).")
-        except ValueError as e:
+        except Exception as e:  # ValueError, UnsupportedAlgorithm
             last = e
     else:
-        raise DecryptError(f"개인키를 읽을 수 없습니다. PEM/DER 형식과 패스프레이즈를 확인하세요. ({last})")
+        der = blob
+        m = re.search(rb"-----BEGIN ENCRYPTED PRIVATE KEY-----(.*?)-----END", blob, re.S)
+        if m:
+            der = base64.b64decode(b"".join(m.group(1).split()))
+        try:
+            is_epki = der[:1] == b"\x30" and len(_der_children(der, *_der(der)[1:])) == 2
+        except DecryptError:
+            is_epki = False
+        if not is_epki:
+            raise DecryptError(f"개인키를 읽을 수 없습니다. PEM/DER 형식과 패스프레이즈를 확인하세요. ({last})")
+        if not passphrase:
+            raise DecryptError("암호로 보호된 개인키입니다. --passphrase를 지정하세요 ('-'면 프롬프트).")
+        plain = decrypt_encrypted_pkcs8(der, passphrase)
+        try:
+            key = serialization.load_der_private_key(plain, password=None)
+        except Exception as e:
+            raise DecryptError(f"복호화한 개인키를 읽을 수 없습니다. ({e})")
     if not isinstance(key, RSAPrivateKey):
         raise DecryptError("RSA 개인키가 아닙니다.")
     return key
@@ -513,8 +619,176 @@ def split_layout(data: bytes, *, salt_len=0, iv_len=0, tag_len=0, tag_pos="end")
     return salt, iv, tag, rest
 
 
+# ================================================================ 키 = 해시(문자열) (레거시 키 유도)
+KEY_HASHES = ("md5", "sha1", "sha256", "sha384", "sha512")
+
+
+def key_sizes(alg: str):
+    if alg in BLOCK_CIPHERS:
+        return BLOCK_CIPHERS[alg][1]
+    return tuple(range(1, 257)) if alg == "rc4" else (32,)
+
+
+def hash_key(alg: str, raw: bytes, hash_name: str, n: int | None = None) -> bytes:
+    """키 = HASH(raw)[:n]. n을 안 주면 해시 길이 이하에서 알고리즘이 받는 가장 긴 키 길이.
+    예) AES + SHA-256 → 32바이트, AES + SHA-1 → 앞 16바이트, AES + SHA-512 → 앞 32바이트"""
+    d = hashlib.new(hash_name, raw).digest()
+    if n is None:
+        fits = [k for k in key_sizes(alg) if k <= len(d)]
+        if not fits:
+            raise DecryptError(f"{hash_name} 출력({len(d)}바이트)이 {alg.upper()} 키로 쓰기에 짧습니다.")
+        n = max(fits)
+    if n > len(d):
+        raise DecryptError(f"--key-hash-len {n}이 {hash_name} 출력 길이({len(d)})보다 깁니다.")
+    return d[:n]
+
+
+def key_hash_variants(raw: bytes):
+    """자동 탐색용: 문자열 키를 해시해 키로 쓰는 흔한 방식들. (라벨, 바이트)"""
+    md5, sha1 = hashlib.md5(raw).digest(), hashlib.sha1(raw).digest()
+    s256, s512 = hashlib.sha256(raw).digest(), hashlib.sha512(raw).digest()
+    return [("md5(utf8)", md5), ("sha1(utf8)[:16]", sha1[:16]), ("sha256(utf8)", s256),
+            ("sha256(utf8)[:16]", s256[:16]), ("sha512(utf8)[:32]", s512[:32])]
+
+
+# ================================================================ HMAC 검증 (Encrypt-then-MAC)
+HMAC_SCOPES = ("all", "iv-ct", "ct")
+
+
+def hmac_verify(hash_name: str, key: bytes, msg: bytes, mac: bytes) -> None:
+    import hmac as _h
+    if not mac:
+        raise DecryptError("HMAC 값이 비어 있습니다.")
+    want = _h.new(key, msg, hash_name).digest()[:len(mac)]
+    if not _ct_eq(want, mac):
+        raise DecryptError("HMAC 검증 실패: HMAC 키·해시·범위(--hmac-scope)가 맞지 않거나 데이터가 변조됐습니다. 복호화하지 않았습니다.")
+
+
+# ================================================================ 결과 해석 (형식 감지·압축 해제·hexdump)
+def detect_format(p: bytes) -> str:
+    """평문이 무엇처럼 보이는지 한 줄 설명."""
+    if not p:
+        return "빈 데이터"
+    for sig, name in ((b"\x1f\x8b", "gzip 압축"), (b"PK\x03\x04", "ZIP (xlsx·docx·jar 포함)"), (b"%PDF", "PDF"),
+                      (b"\x89PNG", "PNG 이미지"), (b"\xff\xd8\xff", "JPEG 이미지"), (b"GIF8", "GIF 이미지"),
+                      (b"\x30\x82", "DER(ASN.1) 구조 — 키·인증서일 수 있음"), (b"7z\xbc\xaf", "7z 압축")):
+        if p.startswith(sig):
+            return name
+    if len(p) >= 2 and p[0] == 0x78 and p[1] in (0x01, 0x5E, 0x9C, 0xDA) and (p[0] * 256 + p[1]) % 31 == 0:
+        return "zlib 압축"
+    if text_score(p) >= 0.95:
+        s = p.lstrip()
+        if s[:1] in (b"{", b"["):
+            return "JSON 텍스트"
+        if s[:1] == b"<":
+            return "XML/HTML 텍스트"
+        return "UTF-8 텍스트"
+    return "바이너리"
+
+
+def decompress(p: bytes, kind: str = "auto") -> tuple[bytes, str]:
+    """(풀린 데이터, 방식). kind: auto | gzip | zlib | deflate"""
+    import zlib
+    if kind == "auto":
+        f = detect_format(p)
+        kind = "gzip" if f.startswith("gzip") else "zlib" if f.startswith("zlib") else None
+        if kind is None:
+            raise DecryptError("gzip·zlib 압축 데이터가 아닙니다. raw deflate면 --decompress deflate를 쓰세요.")
+    wbits = {"gzip": 31, "zlib": 15, "deflate": -15}[kind]
+    try:
+        return zlib.decompress(p, wbits), kind
+    except zlib.error as e:
+        raise DecryptError(f"{kind} 압축 해제 실패: {e}")
+
+
+def hexdump(p: bytes) -> str:
+    lines = []
+    for i in range(0, len(p), 16):
+        chunk = p[i:i + 16]
+        hx = " ".join(f"{b:02x}" for b in chunk)
+        hx = hx[:23] + " " + hx[23:] if len(chunk) > 8 else hx
+        asc = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
+        lines.append(f"{i:08x}  {hx:<48}  |{asc}|")
+    return "\n".join(lines)
+
+
+# ================================================================ 토큰 (Fernet · JWE)
+def b64url(s: str) -> bytes:
+    s = re.sub(r"\s+", "", s)
+    try:
+        return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    except (ValueError, binascii.Error):
+        raise DecryptError("base64url 값을 해석할 수 없습니다.")
+
+
+def fernet_decrypt(key: bytes, token: str):
+    """Fernet 토큰 → (평문, 생성 시각 UNIX초). key는 32바이트(base64url로 된 44자 키를 디코드한 값)."""
+    if len(key) != 32:
+        raise DecryptError(f"Fernet 키는 32바이트(base64url 44자)여야 합니다 (현재 {len(key)}바이트).")
+    t = b64url(token)
+    if len(t) < 73 or t[0] != 0x80:
+        raise DecryptError("Fernet 토큰이 아닙니다 (버전 바이트 0x80, 최소 길이 확인).")
+    hmac_verify("sha256", key[:16], t[:-32], t[-32:])
+    ts = int.from_bytes(t[1:9], "big")
+    return sym_decrypt("aes", key[16:], t[9:25], t[25:-32], mode="cbc"), ts
+
+
+JWE_ALGS = ("RSA-OAEP", "RSA-OAEP-256", "RSA1_5", "dir", "A128KW", "A192KW", "A256KW")
+JWE_ENCS = ("A128GCM", "A192GCM", "A256GCM", "A128CBC-HS256", "A192CBC-HS384", "A256CBC-HS512")
+
+
+def jwe_decrypt(token: str, *, key: bytes | None = None, priv=None):
+    """JWE Compact Serialization → (평문, 헤더 dict). RSA 계열은 priv, dir·AxxxKW는 key."""
+    import json
+    import zlib
+    parts = re.sub(r"\s+", "", token).split(".")
+    if len(parts) != 5:
+        raise DecryptError("JWE Compact 형식(점으로 구분된 5부분)이 아닙니다. 3부분이면 JWS(서명)라 복호화 대상이 아닙니다.")
+    try:
+        header = json.loads(b64url(parts[0]))
+    except ValueError:
+        raise DecryptError("JWE 헤더(JSON)를 읽을 수 없습니다.")
+    alg, enc = header.get("alg"), header.get("enc")
+    if alg not in JWE_ALGS:
+        raise DecryptError(f"지원하지 않는 JWE alg: {alg} (지원: {', '.join(JWE_ALGS)})")
+    if enc not in JWE_ENCS:
+        raise DecryptError(f"지원하지 않는 JWE enc: {enc} (지원: {', '.join(JWE_ENCS)})")
+    ek, iv, ct, tag = (b64url(p) for p in parts[1:])
+    if alg.startswith("RSA"):
+        if priv is None:
+            raise DecryptError(f"alg {alg}는 RSA 개인키가 필요합니다.")
+        cek = rsa_decrypt(priv, ek, {"RSA-OAEP": "oaep-sha1", "RSA-OAEP-256": "oaep-sha256", "RSA1_5": "pkcs1v15"}[alg])
+    else:
+        if key is None:
+            raise DecryptError(f"alg {alg}는 대칭키가 필요합니다.")
+        if alg == "dir":
+            cek = key
+        else:
+            want = int(alg[1:4]) // 8
+            if len(key) != want:
+                raise DecryptError(f"{alg} 키는 {want}바이트여야 합니다 (현재 {len(key)}바이트).")
+            cek = sym_decrypt("aes", key, b"", ek, mode="kw")
+    aad = parts[0].encode("ascii")
+    if enc.endswith("GCM"):
+        if len(cek) != int(enc[1:4]) // 8:
+            raise DecryptError(f"{enc} 콘텐츠 키(CEK)는 {int(enc[1:4]) // 8}바이트여야 합니다 (현재 {len(cek)}).")
+        plain = sym_decrypt("aes", cek, iv, ct, mode="gcm", tag=tag, aad=aad)
+    else:
+        n = int(enc[1:4]) // 8
+        if len(cek) != 2 * n:
+            raise DecryptError(f"{enc} 콘텐츠 키(CEK)는 {2 * n}바이트여야 합니다 (현재 {len(cek)}).")
+        if len(tag) != n:
+            raise DecryptError(f"{enc} 인증 태그는 {n}바이트여야 합니다 (현재 {len(tag)}).")
+        al = (len(aad) * 8).to_bytes(8, "big")
+        hmac_verify("sha" + enc[-3:], cek[:n], aad + iv + ct + al, tag)
+        plain = sym_decrypt("aes", cek[n:], iv, ct, mode="cbc")
+    if header.get("zip") == "DEF":
+        plain = zlib.decompress(plain, -15)
+    return plain, header
+
+
 # ================================================================ 설정 자동 탐색
-AUTO_HEAD = 1024            # 점수 계산에 쓰는 암호문 앞부분 (AEAD·KW는 태그 검증을 위해 전체 사용)
+AUTO_HEAD = 1024           # 점수 계산에 쓰는 암호문 앞부분 (AEAD·KW는 태그 검증을 위해 전체 사용)
 AUTO_AEAD_MAX = 1 << 20     # 이보다 긴 데이터는 AEAD 후보를 건너뜀
 AUTO_MIN_SCORE = 60
 MAGIC = ((b"\x1f\x8b", "gzip"), (b"PK\x03\x04", "zip"), (b"%PDF", "pdf"), (b"\x89PNG", "png"), (b"\xff\xd8\xff", "jpeg"))
@@ -732,7 +1006,11 @@ def auto_command(r) -> str:
     if r.get("padding") and r["padding"] != "pkcs7":
         cmd += ["-p", r["padding"]]
     if r["kind"] == "key":
-        cmd += ["--key-enc", r["key_enc"]]
+        m = re.match(r"^(\w+)\((\w+)\)(?:\[:(\d+)\])?$", r["key_enc"])
+        if m:
+            cmd += ["--key-enc", m.group(2), "--key-hash", m.group(1)] + (["--key-hash-len", m.group(3)] if m.group(3) else [])
+        else:
+            cmd += ["--key-enc", r["key_enc"]]
     else:
         cmd += ["--kdf", r["kdf"], "--hash", r["hash"], "--iter", str(r["iter"]), "--key-len", str(r["key_len"])]
     if r["data_enc"] != "binary":
@@ -805,6 +1083,8 @@ def emit(data: bytes, fmt: str, out_path: str | None) -> None:
         print(data.hex())
     elif fmt == "base64":
         print(base64.b64encode(data).decode())
+    elif fmt == "hexdump":
+        print(hexdump(data))
     else:
         try:
             print(data.decode("utf-8"))
@@ -832,6 +1112,17 @@ def add_sym_args(p: argparse.ArgumentParser, with_key: bool) -> None:
     for name, default in (("iv", "auto"), ("data", "auto"), ("tag", "auto"), ("aad", "utf8")):
         g.add_argument(f"--{name}-enc", choices=ENCODINGS, default=default, help=f"{name} 인코딩 (기본 {default})")
     g.add_argument("--data-binary", action="store_true", help="@파일 암호문을 원시 바이너리로 읽음")
+    if with_key:
+        kh = p.add_argument_group("키 = 해시(문자열) (레거시 키 유도)")
+        kh.add_argument("--key-hash", choices=KEY_HASHES, help="키 값을 이 해시로 변환해 키로 사용. 예) --key-enc utf8 --key-hash sha256")
+        kh.add_argument("--key-hash-len", type=int, metavar="N", help="해시 결과 앞 N바이트만 사용 (기본: 알고리즘이 받는 가장 긴 길이)")
+    hm = p.add_argument_group("HMAC 검증 (Encrypt-then-MAC: 암호문 끝에 HMAC이 붙은 형식)")
+    hm.add_argument("--hmac-key", help="HMAC 키. 지정하면 복호화 전에 끝의 HMAC을 검증합니다")
+    hm.add_argument("--hmac-key-enc", choices=ENCODINGS, default="auto")
+    hm.add_argument("--hmac-hash", choices=KEY_HASHES, default="sha256", help="HMAC 해시 (기본 sha256)")
+    hm.add_argument("--hmac-len", type=int, metavar="N", help="끝에 붙은 HMAC 길이 (기본: 해시 전체 길이)")
+    hm.add_argument("--hmac-scope", choices=HMAC_SCOPES, default="all",
+                    help="HMAC 계산 범위: all=HMAC 앞의 입력 전체(기본), iv-ct=IV+암호문, ct=암호문만")
     lay = p.add_argument_group("IV·태그 위치 (암호문에 함께 붙어 있을 때)")
     lay.add_argument("--iv-prefix", metavar="N|auto",
                      help="암호문 앞 N바이트를 IV로 사용. auto는 알고리즘·모드의 기본 길이 (CBC 16, GCM 12, ChaCha20 12 등)")
@@ -849,7 +1140,9 @@ def add_batch_args(p):
 
 
 def add_out_args(p):
-    p.add_argument("--out-format", choices=("text", "hex", "base64"), default="text", help="출력 형식 (기본 text)")
+    p.add_argument("--out-format", choices=("text", "hex", "base64", "hexdump"), default="text", help="출력 형식 (기본 text)")
+    p.add_argument("--decompress", nargs="?", const="auto", choices=("auto", "gzip", "zlib", "deflate"),
+                   help="복호화 결과의 압축을 풂 (값 없이 쓰면 gzip·zlib 자동 판별)")
     p.add_argument("-o", "--output", help="결과를 파일로 저장 (단건은 원시 바이트, 일괄은 텍스트)")
 
 
@@ -906,6 +1199,21 @@ def build_parser():
     add_batch_args(pw)
     add_out_args(pw)
 
+    fe = sub.add_parser("fernet", help="Fernet 토큰 복호화 (Python cryptography.fernet 형식, gAAAAA...)")
+    fe.add_argument("-k", "--key", help="Fernet 키 (base64url 44자, 생략 시 프롬프트)")
+    fe.add_argument("-d", "--data", required=True, help="Fernet 토큰 (@파일, - 는 stdin)")
+    fe.add_argument("--ttl", type=int, help="토큰 유효 시간(초). 지나면 오류 (기본: 검사 안 함)")
+    add_out_args(fe)
+
+    jw = sub.add_parser("jwe", help="JWE 토큰 복호화 (Compact 형식: 헤더.키.IV.암호문.태그)")
+    jw.add_argument("-d", "--data", required=True, help="JWE 토큰 (@파일, - 는 stdin)")
+    jw.add_argument("-k", "--key", help="대칭키 (alg가 dir·A128KW·A192KW·A256KW일 때)")
+    jw.add_argument("--key-enc", choices=ENCODINGS, default="auto")
+    jw.add_argument("--private-key", help="RSA 개인키 (alg가 RSA-OAEP·RSA-OAEP-256·RSA1_5일 때)")
+    jw.add_argument("--passphrase", help="개인키 패스프레이즈 ('-'면 프롬프트)")
+    jw.add_argument("--show-header", action="store_true", help="JWE 헤더를 stderr에 표시")
+    add_out_args(jw)
+
     au = sub.add_parser("auto", help="설정(알고리즘·모드·IV 위치·인코딩·KDF)을 모를 때 조합을 시도해 후보 제시")
     g = au.add_argument_group("자동 탐색")
     g.add_argument("-k", "--key", help="대칭키 (-k, -P 둘 다 생략하면 키를 프롬프트로 입력)")
@@ -924,6 +1232,7 @@ def build_parser():
     g.add_argument("--aad-enc", choices=ENCODINGS, default="utf8")
     g.add_argument("-a", "--alg", action="append", choices=list(BLOCK_CIPHERS) + list(STREAM_CIPHERS),
                    help="시도할 알고리즘만 지정 (여러 번 사용 가능)")
+    g.add_argument("--no-key-hash", action="store_true", help="키를 해시해서 쓰는 방식(MD5·SHA-1·SHA-256·SHA-512(문자열))은 시도하지 않음")
     g.add_argument("--top", type=int, default=5, help="보여줄 후보 수 (기본 5)")
     g.add_argument("-o", "--output", help="1순위 후보의 평문 전체를 파일로 저장")
 
@@ -981,9 +1290,22 @@ def make_decryptor(args):
         if tag is None:
             tag_after = 16 if alg in STREAM_CIPHERS else args.tag_len
 
+    hmac_key = decode(read_value(args.hmac_key), args.hmac_key_enc, "hmac-key") if args.hmac_key else None
+    if hmac_key is not None and args.cmd == "password":
+        raise DecryptError("--hmac-key는 sym·hybrid에서만 씁니다.")
+    hmac_len = args.hmac_len or hashlib.new(args.hmac_hash).digest_size
+
     def layout(data, iv):
+        mac = None
+        if hmac_key is not None:
+            if len(data) <= hmac_len:
+                raise DecryptError(f"암호문이 HMAC 길이({hmac_len})보다 짧습니다.")
+            data, mac = data[:-hmac_len], data[-hmac_len:]
         _, piv, ptag, body = split_layout(data, iv_len=iv_len, tag_len=tag_after, tag_pos=args.tag_pos)
         the_iv = piv if iv_len else (iv if iv is not None else base_iv)
+        if mac is not None:
+            msg = {"all": data, "iv-ct": the_iv + body, "ct": body}[args.hmac_scope]
+            hmac_verify(args.hmac_hash, hmac_key, msg, mac)
         return the_iv, (ptag if ptag is not None else tag), body
 
     if args.cmd == "password":
@@ -1017,6 +1339,10 @@ def make_decryptor(args):
     if args.cmd == "sym":
         raw = read_value(args.key) if args.key else getpass.getpass("대칭키: ")
         key = decode(raw, args.key_enc, "key")
+        if args.key_hash:
+            key = hash_key(alg, key, args.key_hash, args.key_hash_len)
+        elif args.key_hash_len:
+            raise DecryptError("--key-hash-len은 --key-hash와 함께 씁니다.")
     else:
         enc_key = decode(read_value(args.enc_key), args.enc_key_enc, "enc-key")
         key = rsa_decrypt(_private_key(args), enc_key, args.rsa_padding)
@@ -1028,6 +1354,52 @@ def make_decryptor(args):
         return sym_decrypt(alg, key, the_iv, body, mode=mode, padding=args.padding, tag=the_tag,
                            aad=aad, tag_len=args.tag_len, counter=args.counter)
     return f
+
+
+def run_token(args) -> bytes:
+    token = read_value(args.data).strip()
+    if args.cmd == "fernet":
+        raw = read_value(args.key) if args.key else getpass.getpass("Fernet 키: ")
+        plain, ts = fernet_decrypt(b64url(raw), token)
+        import datetime
+        import time
+        when = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        print(f"[+] 토큰 생성 시각: {when}", file=sys.stderr)
+        if args.ttl is not None and time.time() > ts + args.ttl:
+            raise DecryptError(f"토큰이 만료됐습니다 (생성 {when}, TTL {args.ttl}초). 내용 확인만 하려면 --ttl을 빼세요.")
+        return plain
+    priv = _private_key(args) if args.private_key else None
+    key = None
+    if args.key:
+        key = decode(read_value(args.key), args.key_enc, "key")
+    elif priv is None:
+        hdr = token.split(".")[0]
+        try:
+            import json
+            alg = json.loads(b64url(hdr)).get("alg", "")
+        except (ValueError, DecryptError):
+            alg = ""
+        if not alg.startswith("RSA"):
+            key = decode(getpass.getpass("JWE 대칭키: "), args.key_enc, "key")
+    plain, header = jwe_decrypt(token, key=key, priv=priv)
+    if args.show_header:
+        import json
+        print(f"[+] 헤더: {json.dumps(header, ensure_ascii=False)}", file=sys.stderr)
+    return plain
+
+
+def postprocess(plain: bytes, args, quiet=False) -> bytes:
+    """--decompress 적용. 단건이면 결과 형식을 stderr에 알려줍니다."""
+    if args.decompress:
+        before = len(plain)
+        plain, how = decompress(plain, args.decompress)
+        if not quiet:
+            print(f"[+] {how} 압축 해제: {before} → {len(plain)}바이트", file=sys.stderr)
+    if not quiet:
+        fmt = detect_format(plain)
+        hint = " (--decompress로 풀 수 있습니다)" if fmt.startswith(("gzip", "zlib")) else ""
+        print(f"[i] 결과 형식: {fmt}{hint}", file=sys.stderr)
+    return plain
 
 
 def run(args) -> bytes:
@@ -1063,6 +1435,8 @@ def run_batch(args) -> int:
     import io
     if args.data_binary:
         raise DecryptError("일괄 처리는 텍스트 입력만 받습니다 (--data-binary 제외).")
+    if args.out_format == "hexdump":
+        raise DecryptError("일괄 처리에서는 --out-format hexdump를 쓸 수 없습니다 (text·hex·base64).")
     if args.iv_column and not args.csv_column:
         raise DecryptError("--iv-column은 --csv-column과 함께 씁니다.")
     if args.iv_column and args.cmd == "rsa":
@@ -1076,7 +1450,7 @@ def run_batch(args) -> int:
         nonlocal ok, bad
         try:
             iv = decode(iv_cell, args.iv_enc, "iv") if iv_cell is not None else None
-            r = format_line(f(decode(cell, args.data_enc, "data"), iv), args.out_format)
+            r = format_line(postprocess(f(decode(cell, args.data_enc, "data"), iv), args, quiet=True), args.out_format)
             ok += 1
             return r
         except DecryptError as e:
@@ -1155,6 +1529,8 @@ def run_auto(args) -> int:
     else:
         raw = read_value(args.key) if args.key else getpass.getpass("대칭키: ")
         keys = _variants(raw, args.key_enc, ("hex", "base64", "utf8"), "key")
+        if args.key_enc == "auto" and not args.no_key_hash:
+            keys += key_hash_variants(raw.encode("utf-8"))
         found, tried = auto_search(datas, keys=keys, iv=iv, aad=aad, algs=args.alg)
     if not found:
         print(f"[-] 후보 {tried}개를 시도했지만 그럴듯한 결과가 없습니다.", file=sys.stderr)
@@ -1209,9 +1585,12 @@ def main(argv=None) -> int:
     try:
         if args.cmd == "auto":
             return run_auto(args)
-        if args.lines or args.csv_column:
+        if args.cmd in ("fernet", "jwe"):
+            plain = postprocess(run_token(args), args)
+        elif args.lines or args.csv_column:
             return run_batch(args)
-        plain = run(args)
+        else:
+            plain = postprocess(run(args), args)
     except DecryptError as e:
         print(f"[-] {e}", file=sys.stderr)
         return 1

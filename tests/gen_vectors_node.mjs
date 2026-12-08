@@ -95,6 +95,10 @@ const { privateKey, publicKey } = crypto.generateKeyPairSync("rsa", { modulusLen
 const pkcs8 = privateKey.export({ type: "pkcs8", format: "pem" });
 const pkcs1 = privateKey.export({ type: "pkcs1", format: "pem" });
 const encPkcs8 = privateKey.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "test-pass" });
+// 구형 OpenSSL 암호화 PEM(Proc-Type: 4,ENCRYPTED)과 PBES2 + ARIA
+const legacyAes = privateKey.export({ type: "pkcs1", format: "pem", cipher: "aes-256-cbc", passphrase: "test-pass" });
+const legacy3des = privateKey.export({ type: "pkcs1", format: "pem", cipher: "des-ede3-cbc", passphrase: "test-pass" });
+const ariaPkcs8 = privateKey.export({ type: "pkcs8", format: "pem", cipher: "aria-256-cbc", passphrase: "test-pass" });
 const rsaPads = {
   "oaep-sha1": { padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha1" },
   "oaep-sha256": { padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" },
@@ -149,5 +153,5 @@ const password = [];
     alg: "chacha20-poly1305", data: hex(Buffer.concat([c.update(plain), c.final(), c.getAuthTag()])), plain: hex(plain) });
 }
 
-writeFileSync(join(here, "vectors_node.json"), JSON.stringify({ sym: out, rsa, password, keys: { pkcs8, pkcs1, encPkcs8, passphrase: "test-pass" } }, null, 1));
+writeFileSync(join(here, "vectors_node.json"), JSON.stringify({ sym: out, rsa, password, keys: { pkcs8, pkcs1, encPkcs8, legacyAes, legacy3des, ariaPkcs8, passphrase: "test-pass" } }, null, 1));
 console.log(`sym ${out.length}개, rsa ${rsa.length}개, password ${password.length}개 생성`);

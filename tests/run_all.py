@@ -15,8 +15,11 @@ steps = [
     ["node", "tests/gen_vectors_node.mjs"],
     [sys.executable, "tests/gen_vectors_py.py"],
     [sys.executable, "tests/gen_auto_cases.py"],
+    [sys.executable, "tests/gen_extra_cases.py"],
     [sys.executable, "tests/test_cli.py"],
     ["node", "tests/test_web.mjs"],
+    [sys.executable, "tests/test_extra_cli.py"],
+    ["node", "tests/test_extra_web.mjs"],
     [sys.executable, "web/build.py"],
 ]
 for cmd in steps:

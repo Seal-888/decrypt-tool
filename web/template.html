@@ -18,8 +18,8 @@
   .wrap { max-width: 980px; margin: 0 auto; padding: 0 20px; }
   h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.2px; }
   .sub { margin: 4px 0 18px; color: #D9E2EA; font-size: 13.5px; }
-  nav { display: flex; gap: 4px; }
-  nav button { appearance: none; border: 0; background: transparent; color: #D9E2EA; padding: 10px 16px; font: inherit; font-size: 14px; cursor: pointer; border-radius: var(--radius) var(--radius) 0 0; }
+  nav { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+  nav button { white-space: nowrap; flex: none; appearance: none; border: 0; background: transparent; color: #D9E2EA; padding: 10px 16px; font: inherit; font-size: 14px; cursor: pointer; border-radius: var(--radius) var(--radius) 0 0; }
   nav button[aria-selected="true"] { background: var(--bg); color: var(--primary); font-weight: 700; }
   nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   main { padding: 22px 0 60px; }
@@ -85,15 +85,31 @@
     <p class="sub">IV · 암호문 · 키를 넣어 복호화합니다. 모든 처리는 이 브라우저 안에서만 이뤄지고, 외부로 전송되지 않습니다.</p>
     <nav role="tablist" aria-label="복호화 방식">
       <button role="tab" data-tab="sym" aria-selected="true">대칭키</button>
-      <button role="tab" data-tab="rsa" aria-selected="false">RSA 개인키</button>
-      <button role="tab" data-tab="hybrid" aria-selected="false">하이브리드 (RSA + 대칭)</button>
-      <button role="tab" data-tab="password" aria-selected="false">비밀번호 (솔트)</button>
+      <button role="tab" data-tab="rsa" aria-selected="false">RSA</button>
+      <button role="tab" data-tab="hybrid" aria-selected="false">하이브리드</button>
+      <button role="tab" data-tab="password" aria-selected="false">비밀번호</button>
+      <button role="tab" data-tab="token" aria-selected="false">토큰</button>
       <button role="tab" data-tab="auto" aria-selected="false">자동 탐색</button>
     </nav>
   </div>
 </header>
 
 <main class="wrap">
+  <!-- 토큰 -->
+  <section class="panel" data-show="token">
+    <h2>토큰 (Fernet · JWE)</h2>
+    <p class="note" style="margin-bottom:14px">아래 입력값의 '암호문' 칸에 토큰을 넣으세요. gAAAAA…로 시작하면 Fernet, 점으로 구분된 5부분이면 JWE로 처리합니다. JWE의 alg가 RSA-OAEP·RSA1_5면 RSA 개인키를, dir·A128KW·A192KW·A256KW면 아래 키를 씁니다.</p>
+    <div class="field" id="f-tkey">
+      <label for="tkey" id="tkey-label">키 (Fernet: base64url 44자 / JWE: 대칭키)</label>
+      <div class="row">
+        <input id="tkey" class="mono" type="password" spellcheck="false" autocomplete="off">
+        <button class="btn" type="button" id="tkey-eye" aria-label="키 보기">보기</button>
+        <select class="enc" id="tkey-enc" aria-label="키 인코딩"></select>
+      </div>
+      <div class="hint" id="tkey-hint"></div>
+    </div>
+  </section>
+
   <!-- 자동 탐색 -->
   <section class="panel" data-show="auto">
     <h2>설정 자동 탐색</h2>
@@ -112,6 +128,9 @@
         <select class="enc" id="asec-enc" aria-label="키 인코딩"></select>
       </div>
       <div class="hint" id="asec-hint">auto는 hex · base64 · utf8 해석을 모두 시도합니다.</div>
+      <div class="inline" id="f-akh">
+        <label class="chk"><input type="checkbox" id="akh" checked> 키를 해시해서 쓰는 방식도 시도 (MD5·SHA-1·SHA-256·SHA-512(문자열))</label>
+      </div>
     </div>
     <div class="field hidden" id="f-asalt">
       <label for="asalt">솔트 (Salted__ 헤더가 없을 때만, 선택)</label>
@@ -171,7 +190,7 @@
   </section>
 
   <!-- RSA 개인키 -->
-  <section class="panel" data-show="rsa hybrid">
+  <section class="panel" data-show="rsa hybrid token" id="p-rsa">
     <h2>RSA 개인키</h2>
     <div class="field">
       <label for="pem">개인키 (PEM 또는 base64/hex DER)</label>
@@ -179,14 +198,14 @@
         <textarea id="pem" class="mono" rows="5" spellcheck="false" autocomplete="off" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea>
         <button class="btn" type="button" data-load="pem">파일 열기</button>
       </div>
-      <div class="hint">PKCS#1(BEGIN RSA PRIVATE KEY), PKCS#8(BEGIN PRIVATE KEY), 암호화된 PKCS#8(BEGIN ENCRYPTED PRIVATE KEY) 지원</div>
+      <div class="hint">PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2), 구형 암호화 PEM(Proc-Type: 4,ENCRYPTED), 공동·금융인증서 개인키 signPri.key(파일 열기) 지원</div>
     </div>
     <div class="grid">
       <div class="field">
-        <label for="pass">패스프레이즈 (암호화된 키만)</label>
+        <label for="pass">패스프레이즈 (암호화된 키·signPri.key는 인증서 비밀번호)</label>
         <input id="pass" type="password" autocomplete="off">
       </div>
-      <div class="field">
+      <div class="field" data-show="rsa hybrid">
         <label for="rsapad">RSA 패딩</label>
         <select id="rsapad">
           <option value="oaep-sha256">OAEP (SHA-256)</option>
@@ -249,6 +268,18 @@
         <select class="enc" id="key-enc" aria-label="키 인코딩"></select>
       </div>
       <div class="hint" id="key-hint"></div>
+      <div class="inline">
+        <label for="keyhash">키 유도</label>
+        <select id="keyhash" style="padding:5px 8px">
+          <option value="">없음 (입력값이 곧 키)</option>
+          <option value="md5">MD5(입력값)</option>
+          <option value="sha1">SHA-1(입력값)</option>
+          <option value="sha256">SHA-256(입력값)</option>
+          <option value="sha384">SHA-384(입력값)</option>
+          <option value="sha512">SHA-512(입력값)</option>
+        </select>
+        <span id="f-khlen" class="hidden">앞 <input id="khlen" type="number" min="1" max="64" placeholder="자동" aria-label="해시 사용 길이"> 바이트만 사용</span>
+      </div>
     </div>
     <div class="field" data-show="sym hybrid password auto" id="f-iv">
       <label for="iv" id="iv-label">IV</label>
@@ -274,6 +305,23 @@
       <div class="hint" id="data-hint"></div>
       <div class="inline" data-show="sym hybrid password rsa">
         <label class="chk"><input type="checkbox" id="batch"> 여러 건 일괄 처리 (한 줄에 암호문 하나)</label>
+        <label class="chk" data-show="sym hybrid"><input type="checkbox" id="usehmac"> 끝에 HMAC이 붙어 있음 (Encrypt-then-MAC 검증)</label>
+      </div>
+    </div>
+    <div class="hidden" id="f-hmac">
+      <div class="field">
+        <label for="hkey">HMAC 키</label>
+        <div class="row">
+          <input id="hkey" class="mono" type="password" spellcheck="false" autocomplete="off">
+          <select class="enc" id="hkey-enc" aria-label="HMAC 키 인코딩"></select>
+        </div>
+      </div>
+      <div class="grid" style="margin-bottom:14px">
+        <div class="field"><label for="hhash">HMAC 해시</label>
+          <select id="hhash"><option value="sha256">SHA-256</option><option value="sha1">SHA-1</option><option value="sha384">SHA-384</option><option value="sha512">SHA-512</option><option value="md5">MD5</option></select></div>
+        <div class="field"><label for="hlen">HMAC 길이 (바이트)</label><input id="hlen" type="number" min="1" max="64" placeholder="해시 전체"></div>
+        <div class="field"><label for="hscope">HMAC 계산 범위</label>
+          <select id="hscope"><option value="all">HMAC 앞의 입력 전체</option><option value="iv-ct">IV + 암호문</option><option value="ct">암호문만</option></select></div>
       </div>
     </div>
     <div data-show="sym hybrid password" id="f-aead">
@@ -326,7 +374,9 @@
           <button type="button" data-fmt="text" aria-pressed="true">텍스트</button>
           <button type="button" data-fmt="hex" aria-pressed="false">Hex</button>
           <button type="button" data-fmt="base64" aria-pressed="false">Base64</button>
+          <button type="button" data-fmt="hexdump" aria-pressed="false">Hexdump</button>
         </div>
+        <button class="btn" type="button" id="unzip">압축 해제</button>
         <button class="btn" type="button" id="copy">복사</button>
         <button class="btn" type="button" id="download">파일로 저장</button>
       </div>
@@ -353,6 +403,10 @@
         <tr><td>비밀번호</td><td>OpenSSL enc · CryptoJS의 Salted__ 형식 자동 인식. KDF: EVP_BytesToKey(MD5/SHA), PBKDF2(SHA-1/256/384/512), scrypt. IV를 비우면 KDF 출력에서 유도</td></tr>
         <tr><td>IV·태그 위치</td><td>IV가 암호문 앞에 붙은 형식(IV‖암호문), AEAD 태그가 끝 또는 IV 바로 뒤에 붙은 형식, 솔트‖IV‖암호문 형식</td></tr>
         <tr><td>일괄 처리</td><td>한 줄에 암호문 하나씩 넣으면 줄마다 복호화합니다. 실패한 줄은 #ERROR로 표시합니다. CSV 열 처리는 CLI(--csv-column)에서 지원합니다.</td></tr>
+        <tr><td>토큰</td><td>Fernet, JWE Compact(alg: RSA-OAEP·RSA-OAEP-256·RSA1_5·dir·A128/192/256KW, enc: A128/192/256GCM·A128CBC-HS256·A192CBC-HS384·A256CBC-HS512, zip=DEF)</td></tr>
+        <tr><td>키 유도</td><td>키 = MD5·SHA-1·SHA-256·SHA-384·SHA-512(입력값). 해시가 키보다 길면 알고리즘이 받는 가장 긴 길이만큼 앞부분을 씁니다</td></tr>
+        <tr><td>HMAC</td><td>암호문 끝에 붙은 HMAC(Encrypt-then-MAC)을 복호화 전에 검증합니다</td></tr>
+        <tr><td>결과 해석</td><td>형식 감지(gzip·zlib·ZIP·PDF·PNG·JPEG·JSON 등), gzip·zlib 압축 해제, Hexdump 보기</td></tr>
         <tr><td>자동 탐색</td><td>알고리즘 13종 × 모드 × IV 위치(입력값·암호문 앞·0·키와 같은 값) × 키/암호문 인코딩, 비밀번호는 EVP_BytesToKey·PBKDF2 대표 조합을 시도합니다.</td></tr>
         <tr><td>인코딩</td><td>auto는 hex로 읽을 수 있으면 hex, 아니면 base64(base64url 포함)로 처리합니다. 문자열 키는 utf8을 고르세요.</td></tr>
       </table>
@@ -377,6 +431,7 @@
     for (const [v, t] of ENCS) sel.add(new Option(t, v));
   }
   $("aad-enc").value = "utf8";
+  $("tkey-enc").value = "utf8";
   const algSel = $("alg");
   const g1 = document.createElement("optgroup"); g1.label = "블록 암호";
   for (const [k, v] of Object.entries(C.BLOCK_CIPHERS)) g1.appendChild(new Option(v.label, k));
@@ -396,7 +451,10 @@
     for (const el of document.querySelectorAll("[data-show]")) el.classList.toggle("hidden", !el.dataset.show.split(" ").includes(tab));
     $("input-title").textContent = tab === "rsa" ? "RSA 암호문" : "입력값";
     $("run").textContent = tab === "auto" ? "자동 탐색" : "복호화";
-    $("f-reckey").classList.toggle("hidden", !["hybrid", "password"].includes(tab) || !$("reckey").value || state.reckeyTab !== tab);
+    document.querySelector('label[for="data"]').textContent = tab === "token" ? "토큰" : "암호문";
+    $("f-hmac").classList.toggle("hidden", !["sym", "hybrid"].includes(tab) || !$("usehmac").checked);
+    if (tab === "token") tokenUi();
+    $("f-reckey").classList.toggle("hidden", !["sym", "hybrid", "password", "token"].includes(tab) || !$("reckey").value || state.reckeyTab !== tab);
     refresh();
   }
   for (const b of document.querySelectorAll("nav button")) b.addEventListener("click", () => setTab(b.dataset.tab));
@@ -473,6 +531,28 @@
   });
   algSel.addEventListener("change", refresh);
   $("ivpre").addEventListener("change", refresh);
+  $("usehmac").addEventListener("change", () => $("f-hmac").classList.toggle("hidden", !$("usehmac").checked));
+  $("keyhash").addEventListener("change", () => { $("f-khlen").classList.toggle("hidden", !val("keyhash")); updateHints(); });
+  $("khlen").addEventListener("input", updateHints);
+  // 토큰 탭: JWE alg에 따라 RSA 개인키 패널 표시
+  function tokenUi() {
+    if (state.tab !== "token") return;
+    const t = val("data").trim();
+    let rsa = false, info = "";
+    if (t.split(".").length === 5) {
+      try { const h = C.jweHeader(t); rsa = String(h.alg).startsWith("RSA"); info = `JWE · alg ${h.alg} · enc ${h.enc}` + (h.zip ? ` · zip ${h.zip}` : ""); }
+      catch (e) { info = e.message; }
+    } else if (t) info = /^gAAAAA/.test(t) ? "Fernet 토큰" : "Fernet 토큰으로 처리합니다";
+    $("p-rsa").classList.toggle("hidden", !rsa);
+    $("f-tkey").classList.toggle("hidden", rsa);
+    $("data-hint").textContent = info; $("data-hint").className = "hint";
+  }
+  $("data").addEventListener("input", tokenUi);
+  $("tkey-eye").addEventListener("click", () => {
+    const k = $("tkey"), show = k.type === "password";
+    k.type = show ? "text" : "password";
+    $("tkey-eye").textContent = show ? "숨기기" : "보기";
+  });
   $("ivprefix").addEventListener("input", () => { state.ivLenTouched = true; });
   // ---------- 자동 탐색: 키 / 비밀번호 전환
   state.akind = "key";
@@ -508,7 +588,13 @@
   }
   function updateHints() {
     const alg = algSel.value, mode = $("mode").value, block = C.BLOCK_CIPHERS[alg];
-    byteHint("key", "키", (n) => (block ? block.keys.includes(n) : alg === "rc4" ? n >= 1 && n <= 256 : n === 32));
+    if (val("keyhash")) {
+      const el = $("key-hint");
+      try {
+        const k = C.hashKey(alg, C.decode(val("key"), val("key-enc"), "키"), val("keyhash"), Number(val("khlen")) || undefined);
+        el.textContent = val("key") ? `${C.KDF_HASHES[val("keyhash")]}로 유도한 키 ${k.length}바이트` : ""; el.className = "hint good";
+      } catch (e) { el.textContent = val("key") ? e.message : ""; el.className = "hint bad"; }
+    } else byteHint("key", "키", (n) => (block ? block.keys.includes(n) : alg === "rc4" ? n >= 1 && n <= 256 : n === 32));
     byteHint("iv", "IV", (n) => {
       if (alg === "chacha20") return [8, 12, 16].includes(n);
       if (alg === "chacha20-poly1305") return n === 12;
@@ -519,7 +605,7 @@
       if (mode === "kw") return n === 0 || n === 8;
       return n === block.bs;
     });
-    byteHint("data", "암호문");
+    if (state.tab === "token") tokenUi(); else byteHint("data", "암호문");
     byteHint("tag", "태그");
     byteHint("enckey", "암호화된 키");
     byteHint("salt", "솔트");
@@ -579,7 +665,7 @@
     if (r === null) return "";
     if (r.err) return "#ERROR " + r.err;
     if (state.fmt === "hex") return C.toHex(r.plain);
-    if (state.fmt === "base64") return C.toB64(r.plain);
+    if (state.fmt === "base64" || state.fmt === "hexdump") return state.fmt === "base64" ? C.toB64(r.plain) : C.toHex(r.plain);
     try { return C.utf8dec(r.plain).replace(/\\/g, "\\\\").replace(/\r/g, "\\r").replace(/\n/g, "\\n"); }
     catch (e) { return "hex:" + C.toHex(r.plain); }
   }
@@ -592,13 +678,16 @@
     }
     const r = state.result, out = $("out");
     if (!r) { out.value = ""; $("out-hint").textContent = ""; return; }
+    const kind = C.detectFormat(r);
+    const zipHint = /^(gzip|zlib)/.test(kind) ? " · '압축 해제'로 풀 수 있습니다" : "";
+    $("out-hint").textContent = `${r.length}바이트 · 형식: ${kind}${zipHint}` + (state.note ? ` · ${state.note}` : "");
     if (state.fmt === "hex") out.value = C.toHex(r);
     else if (state.fmt === "base64") out.value = C.toB64(r);
+    else if (state.fmt === "hexdump") out.value = C.hexdump(r.length > 65536 ? r.subarray(0, 65536) : r) + (r.length > 65536 ? "\n… (앞 64KB만 표시)" : "");
     else {
-      try { out.value = C.utf8dec(r); $("out-hint").textContent = `${r.length}바이트 · UTF-8 텍스트`; return; }
-      catch (e) { out.value = C.utf8dec(r, false); $("out-hint").textContent = `${r.length}바이트 · UTF-8로 읽을 수 없는 바이트가 있어 일부가 깨져 보입니다. Hex 보기를 권합니다.`; return; }
+      try { out.value = C.utf8dec(r); }
+      catch (e) { out.value = C.utf8dec(r, false); $("out-hint").textContent += " · UTF-8로 읽을 수 없는 바이트가 있어 Hex·Hexdump 보기를 권합니다."; }
     }
-    $("out-hint").textContent = `${r.length}바이트`;
   }
   for (const b of document.querySelectorAll("[data-fmt]")) {
     b.addEventListener("click", () => {
@@ -607,6 +696,14 @@
       render();
     });
   }
+  $("unzip").addEventListener("click", async () => {
+    if (!state.result) return;
+    try {
+      const before = state.result.length, r = await C.decompress(state.result, "auto");
+      state.result = r.data; state.note = `${r.kind} 압축 해제 (${before} → ${r.data.length}바이트)`; render();
+      status(`${r.kind} 압축을 풀었습니다. 파일로 저장하면 풀린 데이터가 저장됩니다.`, "ok");
+    } catch (e) { status(e.message, "err"); }
+  });
   $("copy").addEventListener("click", async () => {
     if (!$("out").value) return;
     try { await navigator.clipboard.writeText($("out").value); }
@@ -650,9 +747,23 @@
     const tagPos = ivPre && C.isAead(alg, mode) ? val("tagpos") : "end";
     const tagAfter = tagPos === "after-iv" && !tag ? (stream ? 16 : Number(val("taglen"))) : 0;
     const symOpts = { mode, padding: val("pad"), tagLen: Number(val("taglen")), aad: val("aad") ? dec("aad", "AAD") : null, counter: Number(val("counter")) || 0 };
+    const useHmac = ["sym", "hybrid"].includes(state.tab) && $("usehmac").checked;
+    let hmacKey = null, macLen = 0;
+    if (useHmac) {
+      if (!val("hkey").trim()) throw new C.DecryptError("HMAC 키를 입력하세요.");
+      hmacKey = dec("hkey", "HMAC 키");
+      macLen = Number(val("hlen")) || C.hmacLen(val("hhash"));
+    }
     const layout = (d) => {
+      let mac = null;
+      if (useHmac) {
+        if (d.length <= macLen) throw new C.DecryptError(`암호문이 HMAC 길이(${macLen})보다 짧습니다.`);
+        mac = d.subarray(d.length - macLen); d = d.subarray(0, d.length - macLen);
+      }
       const s = C.splitLayout(d, { ivLen: ivPre, tagLen: tagAfter, tagPos });
-      return { iv: ivPre ? s.iv : fixedIv, tag: s.tag || tag, body: s.body };
+      const iv = ivPre ? s.iv : fixedIv;
+      if (mac) C.hmacVerify(val("hhash"), hmacKey, { all: d, "iv-ct": join2(iv, s.body), ct: s.body }[val("hscope")], mac);
+      return { iv, tag: s.tag || tag, body: s.body };
     };
 
     if (state.tab === "password") {
@@ -686,6 +797,10 @@
     if (state.tab === "sym") {
       if (!val("key").trim()) throw new C.DecryptError("대칭키를 입력하세요.");
       key = dec("key", "키");
+      if (val("keyhash")) {
+        key = C.hashKey(alg, key, val("keyhash"), Number(val("khlen")) || undefined);
+        showDerived(`유도된 키 (${C.KDF_HASHES[val("keyhash")]}, hex)`, C.toHex(key));
+      }
     } else {
       if (!val("pem").trim()) throw new C.DecryptError("RSA 개인키를 입력하세요.");
       if (!val("enckey").trim()) throw new C.DecryptError("RSA로 암호화된 대칭키를 입력하세요.");
@@ -694,6 +809,30 @@
       showDerived("복원된 대칭키 (hex)", C.toHex(key));
     }
     return (d) => { const L = layout(d); return C.symDecrypt(alg, key, L.iv, L.body, { ...symOpts, tag: L.tag }); };
+  }
+
+  // ---------- 토큰 (Fernet · JWE)
+  async function runToken() {
+    const t = val("data").trim();
+    if (t.split(".").length === 5) {
+      const h = C.jweHeader(t);
+      let opts;
+      if (String(h.alg).startsWith("RSA")) {
+        if (!val("pem").trim()) throw new C.DecryptError(`alg ${h.alg}는 RSA 개인키가 필요합니다.`);
+        opts = { rsaKey: await C.loadPrivateKey(val("pem"), val("pass")) };
+      } else {
+        if (!val("tkey")) throw new C.DecryptError("JWE 대칭키를 입력하세요.");
+        opts = { key: C.decode(val("tkey"), val("tkey-enc"), "키") };
+      }
+      const r = await C.jweDecrypt(t, opts);
+      showDerived("JWE 헤더", JSON.stringify(r.header, null, 1));
+      return r.plain;
+    }
+    if (!val("tkey")) throw new C.DecryptError("Fernet 키(base64url 44자)를 입력하세요.");
+    const key = val("tkey-enc") === "utf8" ? C.b64url(val("tkey").trim()) : C.decode(val("tkey"), val("tkey-enc"), "키");
+    const r = C.fernetDecrypt(key, t);
+    showDerived("Fernet 토큰 정보", `생성 시각: ${new Date(r.timestamp * 1000).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC")}`);
+    return r.plain;
   }
 
   // ---------- 자동 탐색
@@ -709,15 +848,20 @@
     if (!val("asec")) throw new C.DecryptError(state.akind === "key" ? "대칭키를 입력하세요." : "비밀번호를 입력하세요.");
     const datas = val("data-enc") === "auto" ? C.variants(val("data").trim(), "auto", ["hex", "base64"], "암호문") : [[val("data-enc"), dec("data", "암호문")]];
     const iv = val("iv").trim() ? dec("iv", "IV") : null;
-    const opts = state.akind === "key"
-      ? { keys: C.variants(val("asec"), val("asec-enc"), ["hex", "base64", "utf8"], "키"), iv }
-      : { password: C.decode(val("asec"), val("asec-enc"), "비밀번호"), iv, salt: val("asalt").trim() ? C.decode(val("asalt"), "auto", "솔트") : null };
+    let opts;
+    if (state.akind === "key") {
+      const keys = C.variants(val("asec"), val("asec-enc"), ["hex", "base64", "utf8"], "키");
+      if (val("asec-enc") === "auto" && $("akh").checked) keys.push(...C.keyHashVariants(C.utf8(val("asec"))));
+      opts = { keys, iv };
+    } else {
+      opts = { password: C.decode(val("asec"), val("asec-enc"), "비밀번호"), iv, salt: val("asalt").trim() ? C.decode(val("asalt"), "auto", "솔트") : null };
+    }
     const t0 = performance.now();
     const { found, tried } = await C.autoSearch(datas, opts);
     const ms = Math.round(performance.now() - t0);
     if (!found.length) {
       state.result = null; render();
-      throw new C.DecryptError(`후보 ${tried}개를 시도했지만 그럴듯한 결과가 없습니다. 키(또는 비밀번호)가 맞는지, 키가 해시로 유도되는 방식인지, 암호문이 잘리지 않았는지 확인하세요.`);
+      throw new C.DecryptError(`후보 ${tried}개를 시도했지만 그럴듯한 결과가 없습니다. 키(또는 비밀번호)가 맞는지, 암호문이 잘리지 않았는지 확인하세요. 토큰(Fernet·JWE)이면 토큰 탭을 쓰세요.`);
     }
     found.slice(0, 8).forEach((r, i) => {
       const el = document.createElement("div");
@@ -740,8 +884,14 @@
   }
   function applyCandidate(r) {
     const tab = r.kind === "key" ? "sym" : "password";
-    if (tab === "sym") { $("key").value = val("asec"); $("key-enc").value = r.keyEnc; }
-    else { $("pw").value = val("asec"); $("pw-enc").value = val("asec-enc"); $("kdf").value = r.kdf; $("kdfhash").value = r.hash; $("iter").value = r.iter; $("salt").value = r.saltSrc === "직접 입력" ? val("asalt") : ""; $("saltpre").checked = false; }
+    if (tab === "sym") {
+      const kh = r.keyEnc.match(/^(\w+)\((\w+)\)(?:\[:(\d+)\])?$/);
+      $("key").value = val("asec");
+      $("key-enc").value = kh ? kh[2] : r.keyEnc;
+      $("keyhash").value = kh ? kh[1] : "";
+      $("khlen").value = kh && kh[3] ? kh[3] : "";
+      $("f-khlen").classList.toggle("hidden", !kh);
+    } else { $("pw").value = val("asec"); $("pw-enc").value = val("asec-enc"); $("kdf").value = r.kdf; $("kdfhash").value = r.hash; $("iter").value = r.iter; $("salt").value = r.saltSrc === "직접 입력" ? val("asalt") : ""; $("saltpre").checked = false; }
     algSel.value = r.alg;
     if (r.mode) $("mode").value = r.mode;
     $("pad").value = r.padding || "pkcs7";
@@ -751,6 +901,7 @@
     else if (r.ivSrc === "zero" || r.ivSrc === "key") { $("iv").value = C.toHex(r.iv); $("iv-enc").value = "hex"; }
     else if (r.ivSrc !== "given") $("iv").value = "";
     $("tag").value = "";
+    $("usehmac").checked = false;
     setTab(tab);
     if (tab === "password") $("keylen").value = String(r.keyLen);
     run();
@@ -761,11 +912,17 @@
     const btn = $("run");
     btn.disabled = true;
     status("", "");
+    state.note = "";
     await new Promise((r) => setTimeout(r, 10));
     try {
-      if (!val("data").trim()) throw new C.DecryptError("암호문을 입력하세요.");
+      if (!val("data").trim()) throw new C.DecryptError(state.tab === "token" ? "토큰을 입력하세요." : "암호문을 입력하세요.");
       state.batch = null;
       if (state.tab === "auto") { await runAuto(); return; }
+      if (state.tab === "token") {
+        state.result = await runToken(); render();
+        status(`복호화 성공 · ${state.result.length}바이트`, "ok");
+        return;
+      }
       const f = await makeDecryptor();
       if ($("batch").checked) {
         const lines = val("data").split(/\r?\n/);
@@ -798,7 +955,7 @@
   $("run").addEventListener("click", run);
   document.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) run(); });
   $("clear").addEventListener("click", () => {
-    for (const id of ["key", "iv", "data", "tag", "aad", "enckey", "pem", "pass", "reckey", "pw", "salt", "asec", "asalt"]) $(id).value = "";
+    for (const id of ["key", "iv", "data", "tag", "aad", "enckey", "pem", "pass", "reckey", "pw", "salt", "asec", "asalt", "tkey", "hkey"]) $(id).value = "";
     state.result = null; state.batch = null; $("auto-results").textContent = ""; render(); status("", ""); updateHints();
     $("f-reckey").classList.add("hidden");
   });

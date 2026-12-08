@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "decrypt-tool"
+version = "1.1.0"
+description = "IV + 암호문 + 키로 복호화하는 도구 (AES·ARIA·SEED 등 블록 암호, RSA, 비밀번호 KDF, Fernet·JWE)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+dependencies = ["cryptography>=44"]
+
+[project.scripts]
+decrypt-tool = "decrypt:main"
+
+[tool.setuptools]
+package-dir = { "" = "cli" }
+py-modules = ["decrypt", "aria"]
