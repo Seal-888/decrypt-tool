@@ -11,12 +11,13 @@
   :root {
     /* 항공권 지갑: 캐리어 네이비 · 제트 레드 · 쿠폰 화이트 · 카본 퍼플 */
     --navy: #0D1B3D; --navy-2: #1B2C55; --navy-3: #33446E; --red: #D7262D; --red-2: #B71D24;
-    --stock: #F2F2F0; --coupon: #FFFFFF; --purple: #4B2E83; --carbon: #EEE8F8; --carbon-ink: #2B1C52; --carbon-line: #C9BBE6;
+    --stock: #F2F2F0; --coupon: #FFFFFF; --purple: #4B2E83; --carbon: #E6DEF5; --carbon-ink: #2B1C52; --carbon-line: #C9BBE6;
     --ink: #1A1F2B; --muted: #4A5368; --rule: #C3C8D4; --field: #9AA3B8;
     --ok: #1C6B3A; --ok-bg: #E6F2EA; --err: #B71D24; --err-bg: #FBEAEA;
     --disp: "Sofia Sans Condensed", "Arial Narrow", "Malgun Gothic", sans-serif;
     --mono: "Martian Mono", ui-monospace, Consolas, "D2Coding", monospace;
     --sans: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif;
+    --head: "Do Hyeon", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
     --r: 3px; --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
   }
   * { box-sizing: border-box; }
@@ -32,10 +33,10 @@
   h1 { margin: 0; font: 800 28px/1 var(--disp); letter-spacing: 0.06em; text-transform: uppercase; }
   .sub { margin: 0; color: #C9D0E0; font-size: 13px; }
   nav { display: flex; gap: 6px; margin-top: var(--s5); overflow-x: auto; scrollbar-width: none; }
-  nav button { white-space: nowrap; flex: none; appearance: none; border: 1px solid var(--navy-3); border-bottom: 0; background: transparent; color: #DDE2EE; padding: 9px 18px 8px; font: 700 14.5px/1.3 var(--sans); cursor: pointer; border-radius: var(--r) var(--r) 0 0; transition: background-color .15s ease-out, color .15s ease-out; }
+  nav button { white-space: nowrap; flex: none; appearance: none; border: 1px solid var(--navy-3); border-bottom: 0; background: transparent; color: #DDE2EE; padding: 9px 18px 8px; font: 400 16px/1.3 var(--head); clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%, 0 8px); cursor: pointer; border-radius: var(--r) var(--r) 0 0; transition: background-color .15s ease-out, color .15s ease-out; }
   nav button:hover { background: var(--navy-2); color: #fff; }
   nav button[aria-selected="true"] { background: var(--coupon); border-color: var(--coupon); color: var(--navy); }
-  nav button:focus-visible { outline: 2px solid var(--carbon-line); outline-offset: -3px; }
+  nav button:focus-visible { outline: 2px solid var(--red); outline-offset: -4px; }
 
   /* 두 칸: 왼쪽 쿠폰(입력), 오른쪽 스텁(실행·결과) */
   main { padding: var(--s5) 0 var(--s6); display: grid; gap: var(--s5); grid-template-columns: minmax(0, 1fr); }
@@ -47,10 +48,17 @@
     .result-col { grid-column: 2; grid-row: 1 / span 2; position: sticky; top: var(--s4); max-height: calc(100vh - var(--s6)); overflow-y: auto; scrollbar-width: thin; }
   }
   .surface { background: var(--coupon); border: 1.5px solid var(--navy); border-radius: 4px; }
-  .form { padding: 0 var(--s5); }
+  .form { --fpad: var(--s5); padding: 0 var(--fpad); overflow: hidden; }
+  .form > .group { position: relative; }
+  .form > .group:not(.hidden) ~ .group:not(.hidden)::before, .form > .group:not(.hidden) ~ .group:not(.hidden)::after { content: ""; position: absolute; top: -9px; width: 16px; height: 16px; border-radius: 50%; background: var(--stock); border: 1.5px solid var(--navy); }
+  .form > .group:not(.hidden) ~ .group:not(.hidden)::before { left: calc(-1 * var(--fpad) - 9px); }
+  .form > .group:not(.hidden) ~ .group:not(.hidden)::after { right: calc(-1 * var(--fpad) - 9px); }
+  /* 쿠폰 머리 띠: 처음 보이는 묶음의 제목 */
+  .form > .group:not(.hidden):not(.group:not(.hidden) ~ .group) { padding-top: 0; }
+  .form > .group:not(.hidden):not(.group:not(.hidden) ~ .group) > h2 { margin: 0 calc(-1 * var(--fpad)) var(--s5); padding: 10px var(--fpad); background: var(--navy); color: #fff; }
   .group { padding: var(--s5) 0; }
   .group:not(.hidden) ~ .group:not(.hidden) { border-top: 1.5px dashed var(--navy); }
-  .group > h2, .result h2 { margin: 0 0 var(--s4); font: 700 17px/1.3 var(--sans); letter-spacing: -0.01em; color: var(--navy); }
+  .group > h2, .result h2 { margin: 0 0 var(--s4); font: 400 20px/1.3 var(--head); color: var(--navy); }
   .group > h2::before, .result h2::before { content: "///"; margin-right: 8px; font: 800 18px var(--disp); color: var(--red); letter-spacing: -0.06em; }
 
   /* 칸 */
@@ -62,10 +70,10 @@
   .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s4); }
   .grid .fhead { min-height: 0; }
   .grid > .field { margin: 0; }
-  label { font-size: 14px; font-weight: 700; color: var(--navy); }
+  label { font: 400 15px/1.35 var(--head); color: var(--navy); }
   input, select, textarea { font: inherit; color: var(--ink); background: var(--coupon); border: 1px solid var(--field); border-radius: var(--r); padding: 8px 10px; caret-color: var(--purple); width: 100%; transition: border-color .15s ease-out; }
   input:hover, select:hover, textarea:hover { border-color: var(--navy-3); }
-  input:focus, select:focus, textarea:focus { outline: 2px solid var(--carbon-line); outline-offset: 0; border-color: var(--purple); }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--purple); outline-offset: 0; border-color: var(--purple); }
   input:disabled { background: var(--stock); color: var(--muted); }
   input[type=checkbox] { width: auto; }
   textarea { resize: vertical; min-height: 96px; line-height: 1.6; }
@@ -77,7 +85,7 @@
   .opts { display: flex; gap: var(--s2) var(--s4); align-items: center; flex-wrap: wrap; font-size: 14px; }
   .opts input[type=number] { width: 72px; padding: 4px 8px; font: 12.5px var(--mono); }
   .opts select { width: auto; padding: 4px 8px; }
-  .chk { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; color: var(--ink); font-size: 14px; cursor: pointer; }
+  .chk { display: inline-flex; gap: 6px; align-items: center; font-family: var(--sans); font-weight: 400; color: var(--ink); font-size: 14px; cursor: pointer; }
   .chk input { margin: 0; width: 15px; height: 15px; }
   .sub-opt { display: inline-flex; align-items: center; gap: 6px; }
   .note { font-size: 13px; line-height: 1.6; color: var(--muted); background: var(--stock); border: 1px solid var(--rule); border-radius: var(--r); padding: var(--s2) var(--s3); margin: 0; }
@@ -86,15 +94,15 @@
   .hidden { display: none !important; }
 
   /* 버튼: 제트 레드는 주 실행에만 */
-  .btn { appearance: none; border: 1.5px solid var(--navy); background: var(--coupon); color: var(--navy); padding: 8px 14px; border-radius: var(--r); font: 700 14px var(--sans); cursor: pointer; white-space: nowrap; transition: background-color .15s ease-out, color .15s ease-out; }
+  .btn { appearance: none; border: 1.5px solid var(--navy); background: var(--coupon); color: var(--navy); padding: 8px 14px; border-radius: var(--r); font: 700 14px var(--sans); cursor: pointer; white-space: nowrap; transition: background-color .15s ease-out, color .15s ease-out; font-family: var(--head); font-weight: 400; font-size: 15px; }
   .btn:hover { background: var(--navy); color: #fff; }
   .btn:focus-visible, .seg button:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
-  .btn.sm { padding: 3px 10px; font-size: 12.5px; border-width: 1px; }
-  .btn.primary { background: var(--red); border-color: var(--red); color: #fff; padding: 12px 28px; font-size: 16px; letter-spacing: 0.04em; }
+  .btn.sm { padding: 3px 10px; font-size: 14px; border-width: 1px; }
+  .btn.primary { background: var(--red); border-color: var(--red); color: #fff; padding: 10px 28px; font-size: 21px; letter-spacing: 0.04em; }
   .btn.primary:hover { background: var(--red-2); border-color: var(--red-2); }
   .btn:disabled { opacity: .55; cursor: wait; }
   .seg { display: inline-flex; border: 1.5px solid var(--navy); border-radius: var(--r); overflow: hidden; }
-  .seg button { border: 0; background: var(--coupon); padding: 4px 11px; font: 700 13.5px/1.3 var(--sans); cursor: pointer; color: var(--navy); }
+  .seg button { border: 0; background: var(--coupon); padding: 4px 11px; font: 400 15px/1.3 var(--head); cursor: pointer; color: var(--navy); }
   .seg button + button { border-left: 1px solid var(--rule); }
   .seg button[aria-pressed="true"] { background: var(--navy); color: #fff; }
 
@@ -103,9 +111,9 @@
   .runbar .btn.primary { flex: 1; }
   .kbd { width: 100%; font-size: 12.5px; color: var(--muted); }
   kbd { font: 11px var(--mono); border: 1px solid var(--field); border-radius: 3px; padding: 0 5px; background: var(--stock); color: var(--ink); }
-  .status { padding: 10px 14px; border-radius: var(--r); font-size: 13.5px; display: none; margin: 0 var(--s4) var(--s4); }
-  .status.err { display: block; background: var(--err-bg); color: var(--err); border: 1px solid #E8B4B4; }
-  .status.ok { display: block; background: var(--ok-bg); color: var(--ok); border: 1px solid #B5D6C0; }
+  .status { padding: var(--s2) 0; font-size: 13.5px; display: none; margin: 0 var(--s4) var(--s4); border-top: 1px solid var(--navy); border-bottom: 1px solid var(--navy); color: var(--ink); }
+  .status.err { display: block; color: var(--err); }
+  .status.ok { display: block; }
   .result { position: relative; border-top: 1.5px dashed var(--navy); padding: var(--s4); display: flex; flex-direction: column; gap: var(--s3); }
   .result::before, .result::after { content: ""; position: absolute; top: -9px; width: 16px; height: 16px; border-radius: 50%; background: var(--stock); border: 1.5px solid var(--navy); }
   .result::before { left: -9px; } .result::after { right: -9px; }
@@ -115,17 +123,17 @@
   /* 판독값과 도장 */
   .readout { display: flex; align-items: flex-end; gap: var(--s3); min-height: 52px; }
   .readout:not(.on) { display: none; }
-  .rnum { font: 600 34px/1 var(--mono); color: var(--purple); letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
+  .rnum { font: 400 38px/1 var(--mono); color: var(--purple); letter-spacing: 0.08em; font-variant-numeric: tabular-nums; }
   .rlab { display: flex; flex-direction: column; gap: 2px; padding-bottom: 2px; min-width: 0; }
   .rlab b { font: 800 14px/1 var(--disp); letter-spacing: 0.1em; color: var(--navy); }
   .rlab span { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
   .stamp { margin-left: auto; align-self: center; flex: none; border: 3px solid currentColor; border-radius: 4px; padding: 3px 12px 2px; font: 800 20px/1.1 var(--disp); letter-spacing: 0.16em; transform: rotate(-5deg); }
   .stamp:empty { display: none; }
-  .stamp.validated { color: var(--ok); } .stamp.decrypted { color: var(--navy); } .stamp.void { color: var(--red); }
+  .stamp.validated { color: var(--ok); } .stamp.decrypted { color: var(--navy); } .stamp.estimated { color: var(--purple); border-style: dashed; } .stamp.void { color: var(--red); }
   .stamp.press { animation: press .22s cubic-bezier(.2, .9, .3, 1); }
   @keyframes press { from { transform: rotate(-5deg) scale(1.35); opacity: 0; } to { transform: rotate(-5deg) scale(1); opacity: 1; } }
-  #out::placeholder { color: #6E5F96; }
-  #out[wrap=off] { font-size: 11px; overflow-x: auto; }
+  #out::placeholder { color: #5A4A86; }
+  #out[wrap=off] { font: 11px/1.6 ui-monospace, Consolas, "D2Coding", monospace; letter-spacing: 0; overflow-x: auto; }
   #out { min-height: 260px; background: var(--carbon); border-color: var(--carbon-line); color: var(--carbon-ink); }
   .tools { display: flex; gap: var(--s2); flex-wrap: wrap; }
   .tools .btn { flex: 1; }
@@ -138,7 +146,7 @@
   .cand > :not(.cand-head) { margin-left: var(--s3); margin-right: var(--s3); }
   .cand-head { display: flex; gap: var(--s2); align-items: baseline; flex-wrap: wrap; padding: 6px var(--s3); margin-bottom: var(--s2); border-bottom: 1px solid var(--rule); background: var(--stock); }
   .cand.best .cand-head { background: var(--navy); color: #fff; border-color: var(--navy); }
-  .score { font: 800 15px var(--disp); letter-spacing: 0.06em; color: var(--purple); }
+  .score { font: 400 14px var(--mono); letter-spacing: 0.06em; color: var(--purple); }
   .cand.best .score { color: #fff; }
   .cand .mono { font-size: 11.5px; word-break: break-all; margin-top: var(--s1); }
   .cand .cmd { color: var(--muted); }
@@ -151,9 +159,9 @@
 
   .help { padding: var(--s4) var(--s5); }
   details { font-size: 14px; }
-  details summary { cursor: pointer; color: var(--navy); font: 700 15px var(--sans); }
+  details summary { cursor: pointer; color: var(--navy); font: 400 17px var(--head); }
   table { border-collapse: collapse; width: 100%; margin-top: var(--s3); font-size: 13px; }
-  th { background: var(--navy); color: #fff; text-align: left; padding: 7px 10px; font: 700 13px var(--sans); }
+  th { background: var(--navy); color: #fff; text-align: left; padding: 7px 10px; font: 400 15px var(--head); }
   td { border: 1px solid var(--rule); padding: 6px 10px; vertical-align: top; }
   footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: var(--s2) 0 var(--s6); }
   footer b { font: 700 13px var(--disp); letter-spacing: 0.08em; text-transform: uppercase; color: var(--navy); }
@@ -162,7 +170,10 @@
     .wrap { padding: 0 var(--s4); }
     .form { padding: 0 var(--s4); }
     .grid { grid-template-columns: 1fr; }
-    nav button { padding: 8px 12px 7px; font-size: 14px; }
+    nav { flex-wrap: wrap; row-gap: 6px; }
+    nav button { padding: 7px 12px 6px; font-size: 15px; border-bottom: 1px solid var(--navy-3); clip-path: none; }
+    nav button[aria-selected="true"] { border-bottom-color: var(--coupon); }
+    .form { --fpad: var(--s4); }
     h1 { font-size: 24px; }
     .help { padding: var(--s4); }
   }
@@ -840,7 +851,7 @@
     $("rnum").textContent = on ? String(n) : ""; $("runit").textContent = unit || ""; $("rkind").textContent = kind || "";
   }
   // 상태 도장: validated(무결성 검증 통과) · decrypted(검증 수단 없음) · void(실패)
-  const STAMPS = { validated: "VALIDATED", decrypted: "DECRYPTED", void: "VOID" };
+  const STAMPS = { validated: "VALIDATED", decrypted: "DECRYPTED", estimated: "ESTIMATED", void: "VOID" };
   function stamp(kind, label) {
     const el = $("stamp");
     el.className = "stamp"; el.textContent = "";
@@ -848,7 +859,7 @@
     $("readout").classList.add("on");
     void el.offsetWidth;
     el.className = `stamp ${kind} press`; el.textContent = label || STAMPS[kind];
-    el.title = { validated: "인증 태그·HMAC 등 무결성 검증을 통과한 결과", decrypted: "복호화는 됐지만 이 방식에는 무결성 검증이 없습니다", void: "복호화 실패" }[kind];
+    el.title = { validated: "인증 태그·HMAC 등 무결성 검증을 통과한 결과", decrypted: "복호화는 됐지만 이 방식에는 무결성 검증이 없습니다", estimated: "점수로 고른 추정 결과입니다", void: "복호화 실패" }[kind];
   }
   /** 현재 설정에 무결성 검증(인증 태그·HMAC·Key Wrap)이 들어 있는지 */
   const verifiedSetup = () => state.tab === "token" || (["sym", "hybrid", "password"].includes(state.tab)
@@ -955,12 +966,14 @@
         if (!val("tkey")) throw new C.DecryptError("JWE 대칭키를 입력하세요.");
         opts = { key: C.decode(val("tkey"), val("tkey-enc"), "키") };
       }
+      state.attempted = true;
       const r = await C.jweDecrypt(t, opts);
       showDerived("JWE 헤더", JSON.stringify(r.header, null, 1));
       return r.plain;
     }
     if (!val("tkey")) throw new C.DecryptError("Fernet 키(base64url 44자)를 입력하세요.");
     const key = val("tkey-enc") === "utf8" ? C.b64url(val("tkey").trim()) : C.decode(val("tkey"), val("tkey-enc"), "키");
+    state.attempted = true;
     const r = C.fernetDecrypt(key, t);
     showDerived("Fernet 토큰 정보", `생성 시각: ${new Date(r.timestamp * 1000).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC")}`);
     return r.plain;
@@ -988,6 +1001,7 @@
       opts = { password: C.decode(val("asec"), val("asec-enc"), "비밀번호"), iv, salt: val("asalt").trim() ? C.decode(val("asalt"), "auto", "솔트") : null };
     }
     const t0 = performance.now();
+    state.attempted = true;
     const { found, tried } = await C.autoSearch(datas, opts);
     const ms = Math.round(performance.now() - t0);
     if (!found.length) {
@@ -1009,7 +1023,7 @@
       el.append(head, desc, pv, cmd, btn);
       box.appendChild(el);
     });
-    state.result = found[0].plain; render(); stamp(found[0].verified ? "validated" : "decrypted");
+    state.result = found[0].plain; render(); stamp(found[0].verified ? "validated" : "estimated");
     const close = found.length > 1 && !found[0].verified && found[0].score - found[1].score < 5;
     status(`후보 ${tried}개를 ${ms}ms 동안 시도해 ${found.length}개를 찾았습니다.` + (close ? " 1·2순위 점수 차이가 작으니 미리보기를 비교해 보세요." : "") + " 결과 칸에는 1순위 결과의 앞부분을 표시합니다.", "ok");
   }
@@ -1043,7 +1057,7 @@
     const btn = $("run");
     btn.disabled = true;
     status("", "");
-    state.note = "";
+    state.note = ""; state.attempted = false;
     await new Promise((r) => setTimeout(r, 10));
     try {
       if (!val("data").trim()) throw new C.DecryptError(state.tab === "token" ? "토큰을 입력하세요." : "암호문을 입력하세요.");
@@ -1055,6 +1069,7 @@
         return;
       }
       const f = await makeDecryptor();
+      state.attempted = true;
       if ($("batch").checked) {
         const lines = val("data").split(/\r?\n/);
         while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
@@ -1079,7 +1094,7 @@
       status(`복호화 성공 · ${result.length}바이트`, "ok"); stamp(verifiedSetup() ? "validated" : "decrypted");
     } catch (e) {
       state.result = null; state.batch = null;
-      render(); stamp("void");
+      render(); stamp(state.attempted ? "void" : undefined);
       status(e instanceof C.DecryptError ? e.message : `오류: ${e.message}`, "err");
     } finally {
       btn.disabled = false;
