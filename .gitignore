@@ -4,3 +4,4 @@ tests/vectors_*.json
 .impeccable/questions/
 .impeccable/reference/
 .impeccable/hook.cache.json
+samples/

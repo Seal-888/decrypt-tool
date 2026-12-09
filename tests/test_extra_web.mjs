@@ -81,6 +81,41 @@ for (const name of ["seedSha1", "pbes2Seed"]) {
 }
 await mustFail("npki wrong pass", () => C.loadPrivateKey(C.toB64(H(V.npki.seedSha1)), "wrong"));
 
+// JWT(JWS) 서명 확인
+for (const c of V.jwt) {
+  await guard("jwt " + c.name, async () => {
+    const j = C.jwsParse(c.token);
+    check("jwt " + c.name + " payload", hex(j.payload), c.payload);
+    const opts = c.secret ? { key: C.utf8(c.secret) } : { pub: await C.loadPublicKey(c.pub) };
+    check("jwt " + c.name, await C.jwsVerify(j, opts), true);
+  });
+}
+for (const c of V.jwtBad) {
+  await mustFail("jwt bad " + c.name, async () => C.jwsVerify(C.jwsParse(c.token), c.secret ? { key: C.utf8(c.secret) } : { pub: await C.loadPublicKey(c.pub) }));
+}
+// PKCS#12(.pfx): 파일 열기로 넣으면 base64가 된다
+for (const c of V.pfx) {
+  await guard("pfx " + c.name, async () => {
+    const k = await C.loadPrivateKey(C.toB64(H(c.data)), c.password);
+    check("pfx " + c.name, hex(await C.rsaDecrypt(k, H(V.npki.probe), "oaep-sha256")), V.npki.probePlain);
+  });
+}
+await mustFail("pfx wrong pass", () => C.loadPrivateKey(C.toB64(H(V.pfx[0].data)), "nope"));
+await mustFail("pfx legacy wrong pass", () => C.loadPrivateKey(C.toB64(H(V.pfx[1].data)), "nope"));
+// 자동 탐색 진행률·중단
+{
+  const a = V.autoKeyHash;
+  const keys = [...C.variants(a.keyText, "auto", ["hex", "base64", "utf8"], "key"), ...C.keyHashVariants(C.utf8(a.keyText))];
+  const datas = C.variants(a.data, "auto", ["hex", "base64"], "data");
+  let last = null;
+  const full = await C.autoSearch(datas, { keys, onProgress: (d, t) => { last = [d, t]; } });
+  check("auto progress end", last && last[0] === last[1] && last[1] === full.total, true);
+  check("auto not cancelled", full.cancelled, false);
+  const signal = { aborted: true };
+  const cut = await C.autoSearch(datas, { keys, signal, onProgress: () => {} });
+  check("auto cancelled", cut.cancelled && cut.tried < full.tried, true);
+}
+
 console.log(`${total - fails.length}/${total} 통과`);
 for (const f of fails) console.log("  FAIL", f);
 process.exit(fails.length ? 1 : 0);

@@ -114,6 +114,9 @@
   .status { padding: var(--s2) 0; font-size: 13.5px; display: none; margin: 0 var(--s4) var(--s4); border-top: 1px solid var(--navy); border-bottom: 1px solid var(--navy); color: var(--ink); }
   .status.err { display: block; color: var(--err); }
   .status.ok { display: block; }
+  .prog { height: 4px; margin: calc(-1 * var(--s3)) var(--s4) var(--s4); background: var(--carbon); }
+  .prog span { display: block; height: 100%; width: 0; background: var(--purple); transition: width .12s linear; }
+  .btn.primary.stop { background: var(--coupon); color: var(--red); }
   .result { position: relative; border-top: 1.5px dashed var(--navy); padding: var(--s4); display: flex; flex-direction: column; gap: var(--s3); }
   .result::before, .result::after { content: ""; position: absolute; top: -9px; width: 16px; height: 16px; border-radius: 50%; background: var(--stock); border: 1.5px solid var(--navy); }
   .result::before { left: -9px; } .result::after { right: -9px; }
@@ -129,7 +132,7 @@
   .rlab span { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
   .stamp { margin-left: auto; align-self: center; flex: none; border: 3px solid currentColor; border-radius: 4px; padding: 3px 12px 2px; font: 800 20px/1.1 var(--disp); letter-spacing: 0.16em; transform: rotate(-5deg); }
   .stamp:empty { display: none; }
-  .stamp.validated { color: var(--ok); } .stamp.decrypted { color: var(--navy); } .stamp.estimated { color: var(--purple); border-style: dashed; } .stamp.void { color: var(--red); }
+  .stamp.validated { color: var(--ok); } .stamp.decrypted { color: var(--navy); } .stamp.estimated { color: var(--purple); border-style: dashed; } .stamp.unverified { color: var(--navy); border-style: dashed; } .stamp.void { color: var(--red); }
   .stamp.press { animation: press .22s cubic-bezier(.2, .9, .3, 1); }
   @keyframes press { from { transform: rotate(-5deg) scale(1.35); opacity: 0; } to { transform: rotate(-5deg) scale(1); opacity: 1; } }
   #out::placeholder { color: #5A4A86; }
@@ -203,8 +206,8 @@
 <div class="surface form">
   <!-- 토큰 -->
   <section class="group" data-show="token">
-    <h2>토큰 (Fernet · JWE)</h2>
-    <p class="note">아래 입력값의 '토큰' 칸에 토큰을 넣으세요. gAAAAA…로 시작하면 Fernet, 점으로 구분된 5부분이면 JWE로 처리합니다. JWE의 alg가 RSA-OAEP·RSA1_5면 RSA 개인키를, dir·A128KW·A192KW·A256KW면 아래 키를 씁니다.</p>
+    <h2>토큰 (JWT · JWE · Fernet)</h2>
+    <p class="note">아래 입력값의 '토큰' 칸에 토큰을 넣으세요. 점으로 구분된 3부분이면 JWT(서명), 5부분이면 JWE(암호화), gAAAAA…로 시작하면 Fernet으로 처리합니다. JWT는 키 없이도 내용을 보여주고, HS 계열은 비밀키, RS·PS 계열은 공개키·인증서·JWK를 넣으면 서명까지 확인합니다.</p>
     <div class="field" id="f-tkey">
       <div class="fhead">
         <label for="tkey" id="tkey-label">키 (Fernet: base64url 44자 / JWE: 대칭키)</label>
@@ -301,14 +304,14 @@
 
   <!-- RSA 개인키 -->
   <section class="group" data-show="rsa hybrid token" id="p-rsa">
-    <h2>RSA 개인키</h2>
+    <h2 id="p-rsa-h">RSA 개인키</h2>
     <div class="field">
       <div class="fhead">
-        <label for="pem">개인키 (PEM 또는 base64/hex DER)</label>
+        <label for="pem" id="pem-label">개인키 (PEM, base64/hex DER, PFX)</label>
         <div class="ftools"><button class="btn sm" type="button" data-load="pem">파일 열기</button></div>
       </div>
       <textarea id="pem" class="mono" rows="5" spellcheck="false" autocomplete="off" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea>
-      <div class="hint">PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2), 구형 암호화 PEM(Proc-Type: 4,ENCRYPTED), 공동·금융인증서 개인키 signPri.key(파일 열기) 지원</div>
+      <div class="hint" id="pem-hint">PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2), 구형 암호화 PEM(Proc-Type: 4,ENCRYPTED), PKCS#12(.pfx·.p12), 공동·금융인증서 개인키 signPri.key(파일 열기) 지원</div>
     </div>
     <div class="grid">
       <div class="field" style="grid-column: span 2">
@@ -483,6 +486,7 @@
     <div class="kbd">입력 칸 어디서나 <kbd>Ctrl</kbd> + <kbd>Enter</kbd>로 실행</div>
   </div>
   <div class="status" id="status" role="status" aria-live="polite"></div>
+  <div class="prog hidden" id="prog"><span id="prog-bar"></span></div>
   <section class="result">
     <div class="result-head">
       <h2>결과</h2>
@@ -517,15 +521,16 @@
         <tr><td>블록 모드</td><td>ECB, CBC, CFB, CFB8, OFB, CTR, GCM, CCM, Key Wrap(RFC 3394). GCM·CCM·KW는 128비트 블록 알고리즘만</td></tr>
         <tr><td>스트림·AEAD</td><td>ChaCha20(8/12/16바이트 nonce), ChaCha20-Poly1305, XChaCha20-Poly1305, RC4</td></tr>
         <tr><td>패딩</td><td>PKCS#7(=PKCS#5), 없음, Zero, ANSI X9.23, ISO/IEC 7816-4, ISO 10126</td></tr>
-        <tr><td>RSA</td><td>OAEP(SHA-1/256/384/512), PKCS#1 v1.5. 키: PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2: PBKDF2 + AES/3DES-CBC)</td></tr>
+        <tr><td>RSA</td><td>OAEP(SHA-1/256/384/512), PKCS#1 v1.5. 키: PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2: PBKDF2 + AES/3DES-CBC), PKCS#12(.pfx·.p12)</td></tr>
         <tr><td>비밀번호</td><td>OpenSSL enc · CryptoJS의 Salted__ 형식 자동 인식. KDF: EVP_BytesToKey(MD5/SHA), PBKDF2(SHA-1/256/384/512), scrypt. IV를 비우면 KDF 출력에서 유도</td></tr>
         <tr><td>IV·태그 위치</td><td>IV가 암호문 앞에 붙은 형식(IV‖암호문), AEAD 태그가 끝 또는 IV 바로 뒤에 붙은 형식, 솔트‖IV‖암호문 형식</td></tr>
         <tr><td>일괄 처리</td><td>한 줄에 암호문 하나씩 넣으면 줄마다 복호화합니다. 실패한 줄은 #ERROR로 표시합니다. CSV 열 처리는 CLI(--csv-column)에서 지원합니다.</td></tr>
+        <tr><td>JWT</td><td>헤더·클레임(발급·만료 시각) 보기, 서명 확인: HS256/384/512(비밀키), RS256/384/512·PS256/384/512(공개키 PEM·인증서·JWK·개인키). ES·EdDSA는 내용만 표시</td></tr>
         <tr><td>토큰</td><td>Fernet, JWE Compact(alg: RSA-OAEP·RSA-OAEP-256·RSA1_5·dir·A128/192/256KW, enc: A128/192/256GCM·A128CBC-HS256·A192CBC-HS384·A256CBC-HS512, zip=DEF)</td></tr>
         <tr><td>키 유도</td><td>키 = MD5·SHA-1·SHA-256·SHA-384·SHA-512(입력값). 해시가 키보다 길면 알고리즘이 받는 가장 긴 길이만큼 앞부분을 씁니다</td></tr>
         <tr><td>HMAC</td><td>암호문 끝에 붙은 HMAC(Encrypt-then-MAC)을 복호화 전에 검증합니다</td></tr>
         <tr><td>결과 해석</td><td>형식 감지(gzip·zlib·ZIP·PDF·PNG·JPEG·JSON 등), gzip·zlib 압축 해제, Hexdump 보기</td></tr>
-        <tr><td>자동 탐색</td><td>알고리즘 13종 × 모드 × IV 위치(입력값·암호문 앞·0·키와 같은 값) × 키/암호문 인코딩, 비밀번호는 EVP_BytesToKey·PBKDF2 대표 조합을 시도합니다.</td></tr>
+        <tr><td>자동 탐색</td><td>알고리즘 13종 × 모드 × IV 위치(입력값·암호문 앞·0·키와 같은 값) × 키/암호문 인코딩, 비밀번호는 EVP_BytesToKey·PBKDF2 대표 조합을 시도합니다. 진행 중에 버튼을 다시 누르거나 Esc를 누르면 중단하고, 그때까지 찾은 후보를 보여줍니다.</td></tr>
         <tr><td>인코딩</td><td>auto는 hex로 읽을 수 있으면 hex, 아니면 base64(base64url 포함)로 처리합니다. 문자열 키는 utf8을 고르세요.</td></tr>
       </table>
     </details>
@@ -571,7 +576,7 @@
     $("run").textContent = tab === "auto" ? "자동 탐색" : "복호화";
     document.querySelector('label[for="data"]').textContent = tab === "token" ? "토큰" : "암호문";
     $("f-hmac").classList.toggle("hidden", !["sym", "hybrid"].includes(tab) || !$("usehmac").checked);
-    if (tab === "token") tokenUi();
+    if (tab === "token") tokenUi(); else rsaLabels(false);
     $("f-reckey").classList.toggle("hidden", !["sym", "hybrid", "password", "token"].includes(tab) || !$("reckey").value || state.reckeyTab !== tab);
     refresh();
   }
@@ -652,17 +657,33 @@
   $("usehmac").addEventListener("change", () => $("f-hmac").classList.toggle("hidden", !$("usehmac").checked));
   $("keyhash").addEventListener("change", () => { $("f-khlen").classList.toggle("hidden", !val("keyhash")); updateHints(); });
   $("khlen").addEventListener("input", updateHints);
+  // RSA 키 칸: JWT RS·PS 서명 확인일 때는 공개키 칸으로
+  function rsaLabels(pub) {
+    $("p-rsa-h").textContent = pub ? "RSA 공개키" : "RSA 개인키";
+    $("pem-label").textContent = pub ? "공개키 (PEM 공개키 · 인증서 · JWK, 또는 개인키)" : "개인키 (PEM, base64/hex DER, PFX)";
+    $("pem").placeholder = pub ? "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----" : "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----";
+  }
   // 토큰 탭: JWE alg에 따라 RSA 개인키 패널 표시
   function tokenUi() {
     if (state.tab !== "token") return;
     const t = val("data").trim();
-    let rsa = false, info = "";
-    if (t.split(".").length === 5) {
+    let rsa = false, info = "", jws = false, pub = false;
+    const n = t.split(".").length;
+    if (n === 5) {
       try { const h = C.jweHeader(t); rsa = String(h.alg).startsWith("RSA"); info = `JWE · alg ${h.alg} · enc ${h.enc}` + (h.zip ? ` · zip ${h.zip}` : ""); }
       catch (e) { info = e.message; }
+    } else if (n === 3) {
+      jws = true;
+      try {
+        const h = C.jwsParse(t).header, alg = String(h.alg);
+        pub = /^(RS|PS)/.test(alg);
+        info = `JWT · alg ${alg}` + (h.kid ? ` · kid ${h.kid}` : "") + (alg === "none" ? " · 서명 없음" : " · 키를 넣으면 서명까지 확인합니다");
+      } catch (e) { info = e.message; }
     } else if (t) info = /^gAAAAA/.test(t) ? "Fernet 토큰" : "Fernet 토큰으로 처리합니다";
-    $("p-rsa").classList.toggle("hidden", !rsa);
-    $("f-tkey").classList.toggle("hidden", rsa);
+    rsaLabels(pub);
+    $("tkey-label").textContent = jws ? "비밀키 (HS256/384/512 · 비우면 서명 확인 생략)" : "키 (Fernet: base64url 44자 / JWE: 대칭키)";
+    $("p-rsa").classList.toggle("hidden", !(rsa || pub));
+    $("f-tkey").classList.toggle("hidden", rsa || pub);
     $("data-hint").textContent = info; $("data-hint").className = "hint";
   }
   $("data").addEventListener("input", tokenUi);
@@ -850,7 +871,7 @@
     $("rnum").textContent = on ? String(n) : ""; $("runit").textContent = unit || ""; $("rkind").textContent = kind || "";
   }
   // 상태 도장: validated(무결성 검증 통과) · decrypted(검증 수단 없음) · void(실패)
-  const STAMPS = { validated: "VALIDATED", decrypted: "DECRYPTED", estimated: "ESTIMATED", void: "VOID" };
+  const STAMPS = { validated: "VALIDATED", decrypted: "DECRYPTED", estimated: "ESTIMATED", unverified: "UNVERIFIED", void: "VOID" };
   function stamp(kind, label) {
     const el = $("stamp");
     el.className = "stamp"; el.textContent = "";
@@ -858,7 +879,7 @@
     $("readout").classList.add("on");
     void el.offsetWidth;
     el.className = `stamp ${kind} press`; el.textContent = label || STAMPS[kind];
-    el.title = { validated: "인증 태그·HMAC 등 무결성 검증을 통과한 결과", decrypted: "복호화는 됐지만 이 방식에는 무결성 검증이 없습니다", estimated: "점수로 고른 추정 결과입니다", void: "복호화 실패" }[kind];
+    el.title = { validated: "인증 태그·HMAC 등 무결성 검증을 통과한 결과", decrypted: "복호화는 됐지만 이 방식에는 무결성 검증이 없습니다", estimated: "점수로 고른 추정 결과입니다", unverified: "서명을 확인하지 않은 내용입니다", void: "복호화 실패 또는 서명 불일치" }[kind];
   }
   /** 현재 설정에 무결성 검증(인증 태그·HMAC·Key Wrap)이 들어 있는지 */
   const verifiedSetup = () => state.tab === "token" || (["sym", "hybrid", "password"].includes(state.tab)
@@ -952,9 +973,33 @@
     return (d) => { const L = layout(d); return C.symDecrypt(alg, key, L.iv, L.body, { ...symOpts, tag: L.tag }); };
   }
 
-  // ---------- 토큰 (Fernet · JWE)
+  // ---------- 토큰 (JWT · JWE · Fernet)
+  function claimTimes(c) {
+    if (!c || typeof c !== "object") return [];
+    const now = Date.now() / 1000, fmt = (v) => new Date(v * 1000).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+    return [["iat", "발급"], ["nbf", "유효 시작"], ["exp", "만료"]].filter(([k]) => typeof c[k] === "number")
+      .map(([k, l]) => `${l}(${k}): ${fmt(c[k])}` + (k === "exp" && c[k] < now ? " · 지남" : k === "nbf" && c[k] > now ? " · 아직 아님" : ""));
+  }
+  async function runJwt(t) {
+    const j = C.jwsParse(t), alg = String(j.header.alg || ""), usePub = /^(RS|PS)/.test(alg);
+    showDerived("JWT 헤더 · 시각", [`헤더: ${JSON.stringify(j.header)}`, ...claimTimes(j.claims)].join("\n"));
+    const plain = j.claims !== null ? C.utf8(JSON.stringify(j.claims, null, 2)) : j.payload;
+    if (alg === "none") return { plain, stamp: "unverified", msg: "alg none: 서명이 없는 토큰이라 누구나 만들 수 있습니다. 내용을 믿으면 안 됩니다." };
+    if (!(usePub ? val("pem").trim() : val("tkey")))
+      return { plain, stamp: "unverified", msg: "키를 넣지 않아 서명은 확인하지 않았습니다. 내용을 믿기 전에 " + (usePub ? "공개키" : "비밀키") + "로 확인하세요." };
+    state.attempted = true;
+    try {
+      const opts = usePub ? { pub: await C.loadPublicKey(val("pem"), val("pass")) } : { key: C.decode(val("tkey"), val("tkey-enc"), "비밀키") };
+      await C.jwsVerify(j, opts);
+      return { plain, stamp: "validated", msg: `서명 확인 성공 (${alg})` };
+    } catch (e) {
+      if (!(e instanceof C.DecryptError)) throw e;
+      return { plain, stamp: "void", msg: e.message + " 아래 내용은 서명이 맞지 않는 상태로 표시합니다." };
+    }
+  }
   async function runToken() {
     const t = val("data").trim();
+    if (t.replace(/\s+/g, "").split(".").length === 3) return runJwt(t);
     if (t.split(".").length === 5) {
       const h = C.jweHeader(t);
       let opts;
@@ -968,14 +1013,14 @@
       state.attempted = true;
       const r = await C.jweDecrypt(t, opts);
       showDerived("JWE 헤더", JSON.stringify(r.header, null, 1));
-      return r.plain;
+      return { plain: r.plain };
     }
     if (!val("tkey")) throw new C.DecryptError("Fernet 키(base64url 44자)를 입력하세요.");
     const key = val("tkey-enc") === "utf8" ? C.b64url(val("tkey").trim()) : C.decode(val("tkey"), val("tkey-enc"), "키");
     state.attempted = true;
     const r = C.fernetDecrypt(key, t);
     showDerived("Fernet 토큰 정보", `생성 시각: ${new Date(r.timestamp * 1000).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC")}`);
-    return r.plain;
+    return { plain: r.plain };
   }
 
   // ---------- 자동 탐색
@@ -1001,11 +1046,28 @@
     }
     const t0 = performance.now();
     state.attempted = true;
-    const { found, tried } = await C.autoSearch(datas, opts);
+    const abort = state.abort = { aborted: false }, btn = $("run"), bar = $("prog-bar");
+    btn.disabled = false; btn.textContent = "탐색 중단"; btn.classList.add("stop");
+    bar.style.width = "0"; $("prog").classList.remove("hidden");
+    let res;
+    try {
+      res = await C.autoSearch(datas, { ...opts, signal: abort, onProgress: (d, t) => {
+        bar.style.width = `${Math.min(100, (d / t) * 100).toFixed(1)}%`;
+        status(`조합 ${d.toLocaleString()} / ${t.toLocaleString()}개 시도 중 · 버튼을 다시 누르거나 Esc로 중단합니다.`, "ok");
+      } });
+    } finally {
+      state.abort = null; btn.textContent = "자동 탐색"; btn.classList.remove("stop"); $("prog").classList.add("hidden");
+    }
+    const { found, tried, cancelled } = res;
     const ms = Math.round(performance.now() - t0);
+    if (cancelled && !found.length) {
+      state.result = null; render(); stamp();
+      status(`탐색을 중단했습니다. ${tried.toLocaleString()}개를 시도하는 동안 그럴듯한 후보는 없었습니다.`, "ok");
+      return;
+    }
     if (!found.length) {
       state.result = null; render();
-      throw new C.DecryptError(`후보 ${tried}개를 시도했지만 그럴듯한 결과가 없습니다. 키(또는 비밀번호)가 맞는지, 암호문이 잘리지 않았는지 확인하세요. 토큰(Fernet·JWE)이면 토큰 탭을 쓰세요.`);
+      throw new C.DecryptError(`후보 ${tried}개를 시도했지만 그럴듯한 결과가 없습니다. 키(또는 비밀번호)가 맞는지, 암호문이 잘리지 않았는지 확인하세요. 토큰(JWT·JWE·Fernet)이면 토큰 탭을 쓰세요.`);
     }
     found.slice(0, 8).forEach((r, i) => {
       const el = document.createElement("div");
@@ -1024,7 +1086,7 @@
     });
     state.result = found[0].plain; render(); stamp(found[0].verified ? "validated" : "estimated");
     const close = found.length > 1 && !found[0].verified && found[0].score - found[1].score < 5;
-    status(`후보 ${tried}개를 ${ms}ms 동안 시도해 ${found.length}개를 찾았습니다.` + (close ? " 1·2순위 점수 차이가 작으니 미리보기를 비교해 보세요." : "") + " 결과 칸에는 1순위 결과의 앞부분을 표시합니다.", "ok");
+    status((cancelled ? "탐색을 중단했습니다. 그때까지 " : "") + `후보 ${tried}개를 ${ms}ms 동안 시도해 ${found.length}개를 찾았습니다.` + (close ? " 1·2순위 점수 차이가 작으니 미리보기를 비교해 보세요." : "") + " 결과 칸에는 1순위 결과의 앞부분을 표시합니다.", "ok");
   }
   function applyCandidate(r) {
     const tab = r.kind === "key" ? "sym" : "password";
@@ -1053,6 +1115,7 @@
 
   // ---------- 실행
   async function run() {
+    if (state.abort) { state.abort.aborted = true; return; }   // 자동 탐색 중이면 중단
     const btn = $("run");
     btn.disabled = true;
     status("", "");
@@ -1063,8 +1126,10 @@
       state.batch = null;
       if (state.tab === "auto") { await runAuto(); return; }
       if (state.tab === "token") {
-        state.result = await runToken(); render();
-        status(`복호화 성공 · ${state.result.length}바이트`, "ok"); stamp("validated");
+        const r = await runToken();
+        state.result = r.plain; render();
+        if (r.stamp) { status(r.msg, r.stamp === "void" ? "err" : "ok"); stamp(r.stamp); }
+        else { status(`복호화 성공 · ${state.result.length}바이트`, "ok"); stamp("validated"); }
         return;
       }
       const f = await makeDecryptor();
@@ -1100,7 +1165,10 @@
     }
   }
   $("run").addEventListener("click", run);
-  document.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) run(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) run();
+    else if (e.key === "Escape" && state.abort) state.abort.aborted = true;
+  });
   $("clear").addEventListener("click", () => {
     for (const id of ["key", "iv", "data", "tag", "aad", "enckey", "pem", "pass", "reckey", "pw", "salt", "asec", "asalt", "tkey", "hkey"]) $(id).value = "";
     state.result = null; state.batch = null; $("auto-results").textContent = ""; render(); status("", ""); stamp(); updateHints();

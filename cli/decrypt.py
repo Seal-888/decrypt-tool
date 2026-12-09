@@ -12,6 +12,7 @@ decrypt-tool CLI: IV + 암호문 + 키로 복호화하는 도구.
             KDF: EVP_BytesToKey(MD5/SHA), PBKDF2, scrypt
   fernet  Fernet 토큰 복호화 (Python cryptography.fernet)
   jwe     JWE 토큰 복호화 (RSA-OAEP / dir / AES Key Wrap + AES-GCM / AES-CBC-HMAC)
+  jwt     JWT(JWS) 헤더·클레임 보기와 서명 확인 (HS·RS·PS 256/384/512)
   auto    설정을 모를 때 알고리즘·모드·IV 위치·인코딩·KDF 조합을 시도해 후보를 점수순으로 제시
   list    지원 알고리즘·모드 목록
 
@@ -455,7 +456,35 @@ def decrypt_encrypted_pkcs8(der: bytes, password: bytes) -> bytes:
         raise DecryptError("개인키 패스프레이즈가 틀렸습니다.")
 
 
+def _is_pfx(blob: bytes) -> bool:
+    """PKCS#12(PFX): SEQUENCE { INTEGER 3, SEQUENCE ... }"""
+    try:
+        t, st, en = _der(blob)
+        kids = _der_children(blob, st, en)
+        return t == 0x30 and len(kids) >= 2 and kids[0][0] == 0x02 and blob[kids[0][1]:kids[0][2]] == b"\x03" and kids[1][0] == 0x30
+    except DecryptError:
+        return False
+
+
 def load_private_key(blob: bytes, passphrase: bytes | None) -> RSAPrivateKey:
+    if not blob.lstrip().startswith(b"-----") and not _is_pfx(blob):
+        try:   # base64로 붙여넣은 바이너리 키(PFX 등)
+            raw = base64.b64decode(b"".join(blob.split()), validate=True)
+            if _is_pfx(raw):
+                blob = raw
+        except (binascii.Error, ValueError):
+            pass
+    if _is_pfx(blob):
+        from cryptography.hazmat.primitives.serialization import pkcs12
+        try:
+            key, _, _ = pkcs12.load_key_and_certificates(blob, passphrase or b"")
+        except ValueError as e:
+            raise DecryptError(f"PKCS#12 파일을 열 수 없습니다. 패스프레이즈를 확인하세요. ({e})")
+        if key is None:
+            raise DecryptError("PKCS#12 파일에서 개인키를 찾지 못했습니다.")
+        if not isinstance(key, RSAPrivateKey):
+            raise DecryptError("RSA 개인키가 아닙니다.")
+        return key
     loaders = (serialization.load_pem_private_key, serialization.load_der_private_key)
     last = None
     for loader in loaders:
@@ -797,6 +826,83 @@ AUTO_KDFS = (("evp", "md5", 1), ("evp", "sha256", 1), ("evp", "sha1", 1), ("pbkd
 AUTO_PW_KEYS = (("aes", 32), ("aes", 16), ("aes", 24), ("aria", 32), ("aria", 16), ("aria", 24), ("camellia", 32),
                 ("camellia", 16), ("camellia", 24), ("seed", 16), ("sm4", 16), ("3des", 24), ("des", 8),
                 ("blowfish", 16), ("idea", 16), ("chacha20", 32), ("chacha20-poly1305", 32), ("rc4", 16))
+
+
+JWS_ALGS = ("HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512")
+
+
+def jws_parse(token: str):
+    """JWT Compact → (header, payload, signing_input, sig)"""
+    import json
+    parts = re.sub(r"\s+", "", token).split(".")
+    if len(parts) != 3:
+        raise DecryptError("JWT(JWS) 형식(점으로 구분된 3부분)이 아닙니다.")
+    try:
+        header = json.loads(b64url(parts[0]))
+    except (ValueError, UnicodeDecodeError):
+        raise DecryptError("JWT 헤더(JSON)를 읽을 수 없습니다.")
+    if not isinstance(header, dict):
+        raise DecryptError("JWT 헤더가 JSON 객체가 아닙니다.")
+    return header, b64url(parts[1]), (parts[0] + "." + parts[1]).encode(), b64url(parts[2])
+
+
+def load_public_key(blob: bytes, passphrase: bytes | None = None):
+    """RSA 공개키 객체 또는 ('oct', 바이트). PEM 공개키·인증서·JWK·개인키(PEM·DER·PFX)"""
+    import json
+    from cryptography import x509
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    t = blob.strip()
+    if t.startswith(b"{"):
+        try:
+            j = json.loads(t)
+        except ValueError:
+            raise DecryptError("JWK(JSON)를 읽을 수 없습니다.")
+        if j.get("keys"):
+            j = j["keys"][0]
+        if j.get("kty") == "RSA" and j.get("n") and j.get("e"):
+            return rsa.RSAPublicNumbers(int.from_bytes(b64url(j["e"]), "big"), int.from_bytes(b64url(j["n"]), "big")).public_key()
+        if j.get("kty") == "oct" and j.get("k"):
+            return ("oct", b64url(j["k"]))
+        raise DecryptError(f"지원하지 않는 JWK입니다 (kty {j.get('kty')}). RSA 또는 oct만 지원합니다.")
+    pub = None
+    for fn in (serialization.load_pem_public_key, serialization.load_der_public_key,
+               lambda b: x509.load_pem_x509_certificate(b).public_key(), lambda b: x509.load_der_x509_certificate(b).public_key()):
+        try:
+            pub = fn(t)
+            break
+        except Exception:  # noqa: BLE001  (형식이 다르면 다음 로더)
+            continue
+    if pub is None:
+        pub = load_private_key(blob, passphrase).public_key()
+    if not isinstance(pub, rsa.RSAPublicKey):
+        raise DecryptError("RSA 공개키가 아닙니다. EC·EdDSA 서명 확인은 지원하지 않습니다.")
+    return pub
+
+
+def jws_verify(header, signing_input: bytes, sig: bytes, *, key: bytes | None = None, pub=None) -> None:
+    import hmac as _h
+    from cryptography.exceptions import InvalidSignature
+    alg = str(header.get("alg", ""))
+    if alg == "none":
+        raise DecryptError("alg가 none인 서명 없는 토큰입니다. 누구나 만들 수 있으므로 내용을 믿으면 안 됩니다.")
+    if alg not in JWS_ALGS:
+        raise DecryptError(f"{alg} 서명 확인은 지원하지 않습니다 (지원: {', '.join(JWS_ALGS)}).")
+    h = {"256": hashes.SHA256(), "384": hashes.SHA384(), "512": hashes.SHA512()}[alg[2:]]
+    if alg.startswith("HS"):
+        if key is None and isinstance(pub, tuple):
+            key = pub[1]
+        if key is None:
+            raise DecryptError(f"{alg} 서명을 확인하려면 비밀키가 필요합니다.")
+        if not _h.compare_digest(_h.new(key, signing_input, "sha" + alg[2:]).digest(), sig):
+            raise DecryptError(f"{alg} 서명이 맞지 않습니다. 비밀키가 다르거나 토큰이 변조됐습니다.")
+        return
+    if pub is None or isinstance(pub, tuple):
+        raise DecryptError(f"{alg} 서명을 확인하려면 RSA 공개키(PEM·인증서·JWK)가 필요합니다.")
+    pad = asym_padding.PKCS1v15() if alg[0] == "R" else asym_padding.PSS(asym_padding.MGF1(h), h.digest_size)
+    try:
+        pub.verify(sig, signing_input, pad, h)
+    except InvalidSignature:
+        raise DecryptError(f"{alg} 서명이 맞지 않습니다. 공개키가 다르거나 토큰이 변조됐습니다.")
 
 
 def text_score(p: bytes) -> float:
@@ -1214,6 +1320,14 @@ def build_parser():
     jw.add_argument("--show-header", action="store_true", help="JWE 헤더를 stderr에 표시")
     add_out_args(jw)
 
+    jt = sub.add_parser("jwt", help="JWT(JWS) 헤더·클레임 보기와 서명 확인 (HS·RS·PS 256/384/512)")
+    jt.add_argument("-d", "--data", required=True, help="JWT 토큰 (@파일, - 는 stdin)")
+    jt.add_argument("-k", "--key", help="HS256/384/512 비밀키")
+    jt.add_argument("--key-enc", choices=ENCODINGS, default="utf8", help="비밀키 인코딩 (기본 utf8: 문자열 그대로)")
+    jt.add_argument("--public-key", help="RS·PS 계열 공개키: PEM 공개키·인증서·JWK, 또는 개인키(PEM·DER·PFX)")
+    jt.add_argument("--passphrase", help="개인키·PFX 패스프레이즈 ('-'면 프롬프트)")
+    add_out_args(jt)
+
     au = sub.add_parser("auto", help="설정(알고리즘·모드·IV 위치·인코딩·KDF)을 모를 때 조합을 시도해 후보 제시")
     g = au.add_argument_group("자동 탐색")
     g.add_argument("-k", "--key", help="대칭키 (-k, -P 둘 다 생략하면 키를 프롬프트로 입력)")
@@ -1386,6 +1500,41 @@ def run_token(args) -> bytes:
         import json
         print(f"[+] 헤더: {json.dumps(header, ensure_ascii=False)}", file=sys.stderr)
     return plain
+
+
+def run_jwt(args) -> bytes:
+    import datetime
+    import json
+    import time
+    header, payload, signing_input, sig = jws_parse(read_value(args.data).strip())
+    print(f"[+] 헤더: {json.dumps(header, ensure_ascii=False)}", file=sys.stderr)
+    try:
+        claims = json.loads(payload)
+    except (ValueError, UnicodeDecodeError):
+        claims = None
+    if isinstance(claims, dict):
+        for name, label in (("iat", "발급"), ("nbf", "유효 시작"), ("exp", "만료")):
+            v = claims.get(name)
+            if isinstance(v, (int, float)):
+                when = datetime.datetime.fromtimestamp(v, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                note = " (지남)" if name == "exp" and v < time.time() else ""
+                print(f"[+] {label}({name}): {when}{note}", file=sys.stderr)
+    key = decode(read_value(args.key), args.key_enc, "key") if args.key else None
+    pub = None
+    if args.public_key:
+        blob = read_value(args.public_key, binary=True)
+        pw = None
+        if args.passphrase == "-":
+            pw = getpass.getpass("패스프레이즈: ").encode()
+        elif args.passphrase:
+            pw = read_value(args.passphrase).encode()
+        pub = load_public_key(blob.encode() if isinstance(blob, str) else blob, pw)
+    if key is None and pub is None:
+        print("[!] 키를 주지 않아 서명을 확인하지 않았습니다. 내용을 믿기 전에 -k 또는 --public-key로 확인하세요.", file=sys.stderr)
+    else:
+        jws_verify(header, signing_input, sig, key=key, pub=pub)
+        print(f"[+] 서명 확인 성공 ({header.get('alg')})", file=sys.stderr)
+    return payload
 
 
 def postprocess(plain: bytes, args, quiet=False) -> bytes:
@@ -1587,6 +1736,8 @@ def main(argv=None) -> int:
             return run_auto(args)
         if args.cmd in ("fernet", "jwe"):
             plain = postprocess(run_token(args), args)
+        elif args.cmd == "jwt":
+            plain = run_jwt(args)
         elif args.lines or args.csv_column:
             return run_batch(args)
         else:

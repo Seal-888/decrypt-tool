@@ -154,6 +154,28 @@ with tempfile.TemporaryDirectory() as td:
             "--out-format", "hex")
     check("cli legacy pem", (r.returncode, r.stdout.strip()), (0, hv["plain"]))
 
+    # JWT(JWS) 서명 확인
+    for c in V["jwt"]:
+        if c.get("secret"):
+            r = cli("jwt", "-d", c["token"], "-k", c["secret"])
+        else:
+            r = cli("jwt", "-d", c["token"], "--public-key", "@" + w("pub_%d.txt" % len(c["name"]), c["pub"]))
+        check("cli jwt " + c["name"], (r.returncode, r.stdout.encode().strip().hex(), "서명 확인 성공" in r.stderr), (0, c["payload"], True))
+    for c in V["jwtBad"]:
+        r = cli("jwt", "-d", c["token"], *(("-k", c["secret"]) if c.get("secret") else ("--public-key", "@" + w("badpub.txt", c["pub"]))))
+        check("cli jwt bad " + c["name"], r.returncode, 1)
+    r = cli("jwt", "-d", V["jwt"][0]["token"])
+    check("cli jwt no key", (r.returncode, "확인하지 않았습니다" in r.stderr, "만료(exp)" in r.stderr), (0, True, True))
+
+    # PKCS#12(.pfx)
+    for i, c in enumerate(V["pfx"]):
+        fp = w("key%d.pfx" % i, H(c["data"]), "wb")
+        args = ("--passphrase", c["password"]) if c["password"] else ()
+        r = cli("rsa", "--private-key", "@" + fp, *args, "-d", npk["probe"])
+        check("cli pfx " + c["name"], (r.returncode, r.stdout.strip()), (0, H(npk["probePlain"]).decode()))
+    r = cli("rsa", "--private-key", "@" + w("k.pfx", H(V["pfx"][0]["data"]), "wb"), "--passphrase", "nope", "-d", npk["probe"])
+    check("cli pfx wrong pass", r.returncode, 1)
+
 print(f"{total - len(fails)}/{total} 통과")
 for f in fails:
     print("  FAIL", f)

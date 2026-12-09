@@ -872,6 +872,7 @@
   function derRead(buf, pos = 0) {
     const tag = buf[pos];
     let len = buf[pos + 1], off = pos + 2;
+    if (len === 0x80) fail("BER 무한 길이 인코딩은 지원하지 않습니다. openssl로 DER 형식으로 다시 내보내 주세요.");
     if (len & 0x80) {
       const n = len & 0x7f;
       len = 0;
@@ -885,6 +886,7 @@
   function parseDer(buf) {
     const read = (pos) => {
       const n = derRead(buf, pos);
+      n.raw = buf.subarray(pos, n.end);
       n.children = () => { const out = []; let p = n.start; while (p < n.end) { const c = read(p); out.push(c); p = c.next; } return out; };
       return n;
     };
@@ -902,6 +904,9 @@
     aes128cbc: "2.16.840.1.101.3.4.1.2", aes192cbc: "2.16.840.1.101.3.4.1.22", aes256cbc: "2.16.840.1.101.3.4.1.42", desEde3cbc: "1.2.840.113549.3.7",
     seedCbc: "1.2.410.200004.1.4", seedCbcSha1: "1.2.410.200004.1.15",
     aria128cbc: "1.2.410.200046.1.1.2", aria192cbc: "1.2.410.200046.1.1.7", aria256cbc: "1.2.410.200046.1.1.12",
+    p7data: "1.2.840.113549.1.7.1", p7encrypted: "1.2.840.113549.1.7.6",
+    keyBag: "1.2.840.113549.1.12.10.1.1", shroudedKeyBag: "1.2.840.113549.1.12.10.1.2",
+    pbeSha3des: "1.2.840.113549.1.12.1.3", pbeSha2des: "1.2.840.113549.1.12.1.4",
   };
   function pemToDer(text) {
     const t = text.trim();
@@ -1068,16 +1073,47 @@
     }
     return concat(...parts).subarray(0, len);
   }
+  /** PKCS#12 키 유도 (RFC 7292 부록 B.2, SHA-1). pass는 BMPString(UTF-16BE + 00 00) */
+  function p12Kdf(pass, salt, id, iter, n) {
+    const v = 64, u = 20;
+    const rep = (b) => { if (!b.length) return u8(0); const L = v * Math.ceil(b.length / v), o = u8(L); for (let i = 0; i < L; i++) o[i] = b[i % b.length]; return o; };
+    const I = concat(rep(salt), rep(pass)), D = u8(v).fill(id), out = [];
+    for (let got = 0; got < n; got += u) {
+      let A = sha1(concat(D, I));
+      for (let i = 1; i < iter; i++) A = sha1(A);
+      out.push(A);
+      if (got + u >= n) break;
+      const B = u8(v);
+      for (let i = 0; i < v; i++) B[i] = A[i % u];
+      for (let j = 0; j < I.length; j += v) {
+        let c = 1;
+        for (let k = v - 1; k >= 0; k--) { c += I[j + k] + B[k]; I[j + k] = c & 255; c >>= 8; }
+      }
+    }
+    return concat(...out).subarray(0, n);
+  }
+  const bmpString = (str) => { const o = u8(str.length * 2 + 2); for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i); o[2 * i] = c >> 8; o[2 * i + 1] = c & 255; } return o; };
   async function decryptPkcs8(der, passphrase) {
     const root = parseDer(der).children();
-    const algId = root[0].children();
+    return pbeDecrypt(root[0], root[1].body, passphrase);
+  }
+  /** 암호화 AlgorithmIdentifier(PBES2 · NPKI SEED · PKCS#12 3DES)로 data를 푼다 */
+  async function pbeDecrypt(algNode, data, passphrase) {
+    const algId = algNode.children();
     const algOid = oidStr(algId[0].body);
+    if (algOid === OID.pbeSha3des || algOid === OID.pbeSha2des) {   // PKCS#12 구형 PBE (SHA-1 + 3DES-CBC)
+      const [saltN, iterN] = algId[1].children();
+      const iter = iterN.body.reduce((a, x) => a * 256 + x, 0), pw = bmpString(passphrase);
+      const kl = algOid === OID.pbeSha3des ? 24 : 16;
+      try { return symDecrypt("3des", p12Kdf(pw, saltN.body, 1, iter, kl), p12Kdf(pw, saltN.body, 2, iter, 8), data, { mode: "cbc" }); }
+      catch (e) { fail("개인키 패스프레이즈가 틀렸습니다."); }
+    }
     if (algOid === OID.seedCbcSha1) {   // NPKI signPri.key: PBKDF1-SHA1 + SEED-CBC
       const [saltN, iterN] = algId[1].children();
       const iter = iterN.body.reduce((a, x) => a * 256 + x, 0);
       let dk = sha1(concat(utf8(passphrase), saltN.body));
       for (let i = 1; i < iter; i++) dk = sha1(dk);
-      try { return symDecrypt("seed", dk.slice(0, 16), sha1(dk.slice(16, 20)).slice(0, 16), root[1].body, { mode: "cbc" }); }
+      try { return symDecrypt("seed", dk.slice(0, 16), sha1(dk.slice(16, 20)).slice(0, 16), data, { mode: "cbc" }); }
       catch (e) { fail("개인키 패스프레이즈가 틀렸습니다."); }
     }
     if (algOid !== OID.pbes2) fail(`지원하지 않는 암호화 개인키 형식입니다 (OID ${algOid}).`);
@@ -1102,10 +1138,40 @@
     if (!cipher) fail(`지원하지 않는 개인키 암호화 알고리즘: ${encOid}`);
     const dk = await pbkdf2(prf, utf8(passphrase), salt, iter, keyLenField || cipher[1]);
     try {
-      return symDecrypt(cipher[0], dk, iv, root[1].body, { mode: "cbc" });
+      return symDecrypt(cipher[0], dk, iv, data, { mode: "cbc" });
     } catch (e) {
       fail("개인키 패스프레이즈가 틀렸습니다.");
     }
+  }
+  const octets = (n) => (n.tag === 0x24 ? concat(...n.children().map(octets)) : n.body);
+  const isPfx = (der) => {
+    try { const t = parseDer(der).children(); return t.length >= 2 && t[0].tag === 0x02 && t[0].body.length === 1 && t[0].body[0] === 3 && t[1].tag === 0x30; }
+    catch (e) { return false; }
+  };
+  /** PKCS#12 → PKCS#8 PrivateKeyInfo DER. 인증서 묶음은 건너뛴다 */
+  async function pfxPrivateKey(der, passphrase) {
+    const ci = parseDer(der).children()[1].children();
+    if (oidStr(ci[0].body) !== OID.p7data) fail("공개키 무결성 모드(서명)로 만든 PKCS#12는 지원하지 않습니다.");
+    let wrongPass = null;
+    for (const safe of parseDer(octets(ci[1].children()[0])).children()) {
+      const c = safe.children(), type = oidStr(c[0].body);
+      let bags;
+      if (type === OID.p7data) bags = octets(c[1].children()[0]);
+      else if (type === OID.p7encrypted) {
+        const eci = c[1].children()[0].children()[1].children();   // EncryptedData { version, EncryptedContentInfo }
+        if (eci.length < 3) continue;
+        const body = eci[2].tag === 0xa0 ? concat(...eci[2].children().map((x) => x.body)) : eci[2].body;
+        try { bags = await pbeDecrypt(eci[1], body, passphrase); }
+        catch (e) { if (e instanceof DecryptError && /패스프레이즈/.test(e.message)) wrongPass = e; continue; }   // 인증서만 든 묶음(RC2 등)은 건너뜀
+      } else continue;
+      for (const bag of parseDer(bags).children()) {
+        const b = bag.children(), id = oidStr(b[0].body), value = b[1].children()[0];
+        if (id === OID.keyBag) return value.raw;
+        if (id === OID.shroudedKeyBag) return decryptPkcs8(value.raw, passphrase);
+      }
+    }
+    if (wrongPass) throw wrongPass;
+    fail("PKCS#12 파일에서 개인키를 찾지 못했습니다.");
   }
   /** PEM/DER → { n, e, d, p, q, dp, dq, qi, k } (BigInt) */
   async function loadPrivateKey(text, passphrase = "") {
@@ -1117,6 +1183,10 @@
       if (!c) fail(`지원하지 않는 PEM 암호화 방식: ${dek.cipher}`);
       const key = evpBytesToKey(utf8(passphrase), dek.iv.subarray(0, 8), c[1], "md5", 1);
       try { der = symDecrypt(c[0], key, dek.iv, der, { mode: "cbc" }); } catch (e) { fail("개인키 패스프레이즈가 틀렸습니다."); }
+    }
+    if (!label && !dek && isPfx(der)) {   // PKCS#12 (.pfx / .p12)
+      der = await pfxPrivateKey(der, passphrase);
+      label = "PRIVATE KEY";
     }
     if (!label && !dek) {   // 바이너리 DER: EncryptedPrivateKeyInfo(예: NPKI signPri.key)인지 확인
       try {
@@ -1441,6 +1511,98 @@
     return { plain, header };
   }
 
+  // ============================================================ JWT (JWS): 내용 보기 · 서명 확인
+  const JWS_HASH = { 256: "SHA-256", 384: "SHA-384", 512: "SHA-512" };
+  const DIGEST_INFO = { "SHA-256": "3031300d060960864801650304020105000420", "SHA-384": "3041300d060960864801650304020205000430",
+    "SHA-512": "3051300d060960864801650304020305000440" };
+  const JWS_ALGS = ["HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512"];
+  /** JWT Compact(헤더.페이로드.서명) → { header, payload, claims(JSON이면), signingInput, sig } */
+  function jwsParse(token) {
+    const parts = token.replace(/\s+/g, "").split(".");
+    if (parts.length !== 3) fail("JWT(JWS) 형식(점으로 구분된 3부분)이 아닙니다.");
+    let header;
+    try { header = JSON.parse(utf8dec(b64url(parts[0]))); } catch (e) { fail("JWT 헤더(JSON)를 읽을 수 없습니다."); }
+    if (!header || typeof header !== "object") fail("JWT 헤더가 JSON 객체가 아닙니다.");
+    const payload = b64url(parts[1]);
+    let claims = null;
+    try { claims = JSON.parse(utf8dec(payload)); } catch (e) { /* JSON이 아닌 페이로드 */ }
+    return { header, payload, claims, signingInput: utf8(parts[0] + "." + parts[1]), sig: b64url(parts[2]) };
+  }
+  /** 공개키 → { n, e } 또는 { oct: 바이트 }. PEM 공개키(SPKI·PKCS#1), 인증서, JWK(JSON), 개인키(PEM·PFX)를 받는다 */
+  async function loadPublicKey(text, passphrase = "") {
+    const t = text.trim();
+    if (t.startsWith("{")) {
+      let j;
+      try { j = JSON.parse(t); } catch (e) { fail("JWK(JSON)를 읽을 수 없습니다."); }
+      if (j.keys && j.keys.length) j = j.keys[0];
+      if (j.kty === "RSA" && j.n && j.e) return { n: big(b64url(j.n)), e: big(b64url(j.e)) };
+      if (j.kty === "oct" && j.k) return { oct: b64url(j.k) };
+      fail(`지원하지 않는 JWK입니다 (kty ${j.kty}). RSA 또는 oct만 지원합니다.`);
+    }
+    const { label, der } = pemToDer(t);
+    const rsaPub = (seq) => { const [n, e] = seq.map((x) => big(x.body)); return { n, e }; };
+    const spki = (node) => {
+      const [alg, bits] = node.children();
+      const oid = oidStr(alg.children()[0].body);
+      if (oid !== OID.rsa) fail(`RSA 공개키가 아닙니다 (알고리즘 OID ${oid}). EC·EdDSA 서명 확인은 지원하지 않습니다.`);
+      return rsaPub(parseDer(bits.body.subarray(1)).children());
+    };
+    if (label === "PUBLIC KEY") return spki(parseDer(der));
+    if (label === "RSA PUBLIC KEY") return rsaPub(parseDer(der).children());
+    if (label === "CERTIFICATE") {
+      const tbs = parseDer(der).children()[0].children();
+      return spki(tbs[tbs[0].tag === 0xa0 ? 6 : 5]);
+    }
+    if (!label) {   // 라벨 없는 DER: 인증서 → SPKI → 개인키 순으로 시도
+      try { const tbs = parseDer(der).children()[0].children(); return spki(tbs[tbs[0].tag === 0xa0 ? 6 : 5]); } catch (e) { /* 다음 */ }
+      try { return spki(parseDer(der)); } catch (e) { /* 다음 */ }
+    }
+    const k = await loadPrivateKey(t, passphrase);
+    return { n: k.n, e: k.e };
+  }
+  async function rsaVerify(pub, alg, msg, sig) {
+    const modBits = pub.n.toString(2).length, k = Math.ceil(modBits / 8);
+    if (sig.length !== k) return false;
+    const s = big(sig);
+    if (s >= pub.n) return false;
+    const m = modpow(s, pub.e, pub.n), hash = JWS_HASH[alg.slice(2)], mHash = await digest(hash, msg);
+    if (alg[0] === "R") {   // RSASSA-PKCS1-v1_5
+      const T = concat(fromHex(DIGEST_INFO[hash]), mHash);
+      if (k < T.length + 11) return false;
+      return ctEq(toBytes(m, k), concat(Uint8Array.of(0, 1), u8(k - T.length - 3).fill(255), Uint8Array.of(0), T));
+    }
+    // RSASSA-PSS (MGF1 같은 해시, 솔트 길이 = 해시 길이)
+    const emBits = modBits - 1, emLen = Math.ceil(emBits / 8), hLen = mHash.length, sLen = hLen;
+    if (m >> BigInt(8 * emLen) !== 0n || emLen < hLen + sLen + 2) return false;
+    const em = toBytes(m, emLen);
+    if (em[emLen - 1] !== 0xbc) return false;
+    const maskedDB = em.subarray(0, emLen - hLen - 1), H = em.subarray(emLen - hLen - 1, emLen - 1);
+    const zeroBits = 8 * emLen - emBits, topMask = 0xff >> zeroBits;
+    if (maskedDB[0] & ~topMask & 0xff) return false;
+    const db = xor(maskedDB, await mgf1(H, maskedDB.length, hash));
+    db[0] &= topMask;
+    const ps = emLen - hLen - sLen - 2;
+    for (let i = 0; i < ps; i++) if (db[i] !== 0) return false;
+    if (db[ps] !== 1) return false;
+    const salt = db.subarray(db.length - sLen);
+    return ctEq(await digest(hash, concat(u8(8), mHash, salt)), H);
+  }
+  /** 서명 확인. opts: { key (HS 비밀키 바이트), pub (loadPublicKey 결과) }. 실패하면 DecryptError */
+  async function jwsVerify(j, opts = {}) {
+    const alg = String(j.header.alg || "");
+    if (alg === "none") fail("alg가 none인 서명 없는 토큰입니다. 누구나 만들 수 있으므로 내용을 믿으면 안 됩니다.");
+    if (!JWS_ALGS.includes(alg)) fail(`${alg} 서명 확인은 지원하지 않습니다 (지원: ${JWS_ALGS.join(", ")}). 내용은 확인하지 않은 상태로 표시합니다.`);
+    if (alg.startsWith("HS")) {
+      const key = opts.key || (opts.pub && opts.pub.oct);
+      if (!key) fail(`${alg} 서명을 확인하려면 비밀키가 필요합니다.`);
+      if (!ctEq(hmacJs(JWS_HASH[alg.slice(2)], key, j.signingInput), j.sig)) fail(`${alg} 서명이 맞지 않습니다. 비밀키가 다르거나 토큰이 변조됐습니다.`);
+      return true;
+    }
+    if (!opts.pub || !opts.pub.n) fail(`${alg} 서명을 확인하려면 RSA 공개키(PEM·인증서·JWK)가 필요합니다.`);
+    if (!(await rsaVerify(opts.pub, alg, j.signingInput, j.sig))) fail(`${alg} 서명이 맞지 않습니다. 공개키가 다르거나 토큰이 변조됐습니다.`);
+    return true;
+  }
+
   // ============================================================ 데이터 배치 (IV·태그가 암호문에 붙어 있는 경우)
   const TAG_POSITIONS = ["end", "after-iv"];
   const isAead = (alg, mode) => alg === "chacha20-poly1305" || alg === "xchacha20-poly1305" || (alg in BLOCK_CIPHERS && (mode === "gcm" || mode === "ccm"));
@@ -1568,11 +1730,27 @@
     const algs = opts.algs && opts.algs.length ? opts.algs : [...Object.keys(BLOCK_CIPHERS), ...Object.keys(STREAM_CIPHERS)];
     const iv = opts.iv && opts.iv.length ? opts.iv : null, aad = opts.aad || u8(0);
     const found = [];
-    let tried = 0;
+    let tried = 0, step = 0, cancelled = false, last = Date.now();
+    const keyPlans = opts.keys ? opts.keys.map(([, key]) => autoKeyPlans(key, iv, algs)) : null;
+    const combos = [...AUTO_KDFS, ...(opts.extraIter ? ["sha256", "sha1", "sha512"].map((h) => ["pbkdf2", h, opts.extraIter]) : [])];
+    const pwModes = (alg) => (alg in STREAM_CIPHERS ? [null] : ["cbc", "ecb", "ctr", "cfb", "ofb", "cfb8", ...(BLOCK_CIPHERS[alg].bs === 16 ? ["gcm"] : [])]);
+    const total = datas.length * (keyPlans ? keyPlans.reduce((a, p) => a + p.length, 0)
+      : combos.length * AUTO_PW_KEYS.filter(([alg]) => algs.includes(alg)).reduce((a, [alg]) => a + pwModes(alg).length, 0));
+    // 화면이 멈추지 않게 30ms마다 한 번 양보하면서 진행률을 알리고 중단 요청을 확인
+    const tick = async () => {
+      step++;
+      if (Date.now() - last < 30) return false;
+      last = Date.now();
+      if (opts.onProgress) opts.onProgress(step, total);
+      await new Promise((r) => setTimeout(r, 0));
+      return !!(opts.signal && opts.signal.aborted);
+    };
+    search:
     for (const [dLabel, data] of datas) {
       if (opts.keys) {
-        for (const [kLabel, key] of opts.keys) {
-          for (const [alg, mode, src, n, pos] of autoKeyPlans(key, iv, algs)) {
+        for (const [ki, [kLabel, key]] of opts.keys.entries()) {
+          for (const [alg, mode, src, n, pos] of keyPlans[ki]) {
+            if (await tick()) { cancelled = true; break search; }
             const mode_ = mode || "cbc";
             let theIv, tag = null, body = data;
             if (src === "prefix") {
@@ -1589,13 +1767,12 @@
       } else {
         const { salt: hdrSalt, body } = splitSalted(data);
         const s = hdrSalt || opts.salt || u8(0);
-        const combos = [...AUTO_KDFS, ...(opts.extraIter ? ["sha256", "sha1", "sha512"].map((h) => ["pbkdf2", h, opts.extraIter]) : [])];
         for (const [kdf, h, it] of combos) {
           const material = await kdfDerive(opts.password, s, 56, kdf, h, it);
           for (const [alg, klen] of AUTO_PW_KEYS) {
             if (!algs.includes(alg)) continue;
-            const modes = alg in STREAM_CIPHERS ? [null] : ["cbc", "ecb", "ctr", "cfb", "ofb", "cfb8", ...(BLOCK_CIPHERS[alg].bs === 16 ? ["gcm"] : [])];
-            for (const mode of modes) {
+            for (const mode of pwModes(alg)) {
+              if (await tick()) { cancelled = true; break search; }
               const mode_ = mode || "cbc", key = material.slice(0, klen);
               const theIv = iv || material.slice(klen, klen + derivedIvLen(alg, mode_));
               tried++;
@@ -1609,7 +1786,8 @@
     }
     const good = found.filter((r) => r.verified || r.score >= AUTO_MIN_SCORE);
     good.sort((a, b) => b.score - a.score || a.order - b.order);
-    return { found: good, tried };
+    if (opts.onProgress && !cancelled) opts.onProgress(total, total);
+    return { found: good, tried, cancelled, total };
   }
   /** 후보 설정을 사람이 읽는 한 줄로 */
   function autoDescribe(r) {
@@ -1662,7 +1840,7 @@
     passwordDecrypt, splitSalted, derivedIvLen, KDFS, KDF_HASHES, DEFAULT_KEY_LEN,
     TAG_POSITIONS, isAead, naturalIvLen, splitLayout, autoSearch, autoDescribe, autoCommand, textScore, variants,
     KEY_HASHES, hashKey, keyHashVariants, HMAC_SCOPES, hmacVerify, hmacLen, detectFormat, decompress, hexdump,
-    fernetDecrypt, jweDecrypt, jweHeader, b64url, JWE_ALGS, JWE_ENCS,
+    fernetDecrypt, jweDecrypt, jweHeader, b64url, JWE_ALGS, JWE_ENCS, jwsParse, jwsVerify, loadPublicKey, JWS_ALGS,
     _internal: { AES, ARIA, SEED, SM4, CAMELLIA, DES, BLOWFISH, IDEA, hchacha, poly1305, md5, sha1, sha256, sha512, hmacJs, pbkdf2, evpBytesToKey, scrypt },
   };
 });

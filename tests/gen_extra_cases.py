@@ -185,6 +185,69 @@ probe = b"npki probe"
 out["npki"] = dict(password=npw, seedSha1=npki.hex(), pbes2Seed=pbes2.hex(),
                    probe=pub.encrypt(probe, ap.OAEP(ap.MGF1(hashes.SHA256()), hashes.SHA256(), None)).hex(), probePlain=probe.hex())
 
+# ---------------- JWT(JWS) 서명 확인, PKCS#12(.pfx)
+import datetime  # noqa: E402
+from cryptography import x509  # noqa: E402
+from cryptography.x509.oid import NameOID  # noqa: E402
+from cryptography.hazmat.primitives.serialization import pkcs12  # noqa: E402
+
+name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "decrypt-tool test")])
+cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(pub).serial_number(4242)
+        .not_valid_before(datetime.datetime(2026, 1, 1)).not_valid_after(datetime.datetime(2036, 1, 1)).sign(priv, hashes.SHA256()))
+cert_pem = cert.public_bytes(serialization.Encoding.PEM).decode()
+pub_pem = pub.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+pn = pub.public_numbers()
+jwk = json.dumps({"kty": "RSA", "n": u(pn.n.to_bytes(256, "big")), "e": u(pn.e.to_bytes(3, "big"))})
+claims = {"sub": "user01", "name": "홍길동", "iat": 1767225600, "exp": 1798761600}
+
+
+def jws(alg, *, key=None, body=claims):
+    h = u(json.dumps({"alg": alg, "typ": "JWT"}, separators=(",", ":")).encode())
+    p = u(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode())
+    si = (h + "." + p).encode()
+    hm = {"256": hashes.SHA256(), "384": hashes.SHA384(), "512": hashes.SHA512()}[alg[2:]]
+    if alg.startswith("HS"):
+        sg = hmac.new(key, si, "sha" + alg[2:]).digest()
+    elif alg.startswith("RS"):
+        sg = priv.sign(si, ap.PKCS1v15(), hm)
+    else:
+        sg = priv.sign(si, ap.PSS(ap.MGF1(hm), hm.digest_size), hm)
+    return h + "." + p + "." + u(sg)
+
+
+hs_secret = "my-jwt-secret-for-testing-only"
+payload_json = json.dumps(claims, ensure_ascii=False, separators=(",", ":"))
+out["jwt"] = [
+    dict(name="HS256", token=jws("HS256", key=hs_secret.encode()), secret=hs_secret),
+    dict(name="HS384", token=jws("HS384", key=hs_secret.encode()), secret=hs_secret),
+    dict(name="HS512", token=jws("HS512", key=hs_secret.encode()), secret=hs_secret),
+    dict(name="RS256 공개키 PEM", token=jws("RS256"), pub=pub_pem),
+    dict(name="RS384 인증서", token=jws("RS384"), pub=cert_pem),
+    dict(name="RS512 JWK", token=jws("RS512"), pub=jwk),
+    dict(name="PS256 공개키 PEM", token=jws("PS256"), pub=pub_pem),
+    dict(name="PS384 개인키", token=jws("PS384"), pub=pem),
+    dict(name="PS512 인증서", token=jws("PS512"), pub=cert_pem),
+]
+for c in out["jwt"]:
+    c["payload"] = payload_json.encode().hex()
+good = out["jwt"][3]["token"].split(".")
+forged = dict(claims, sub="admin")
+out["jwtBad"] = [
+    dict(name="HS256 다른 비밀키", token=out["jwt"][0]["token"], secret="wrong-secret"),
+    dict(name="RS256 페이로드 변조", token=".".join([good[0], u(json.dumps(forged, ensure_ascii=False, separators=(",", ":")).encode()), good[2]]), pub=pub_pem),
+    dict(name="alg none", token=u(b'{"alg":"none"}') + "." + good[1] + ".", secret="x"),
+]
+pfx_pw = "pfx-test-1234"
+legacy = (serialization.PrivateFormat.PKCS12.encryption_builder().kdf_rounds(2048)
+          .key_cert_algorithm(pkcs12.PBES.PBESv1SHA1And3KeyTripleDESCBC).hmac_hash(hashes.SHA1()).build(pfx_pw.encode()))
+out["pfx"] = [
+    dict(name="PBES2 AES-256 + 인증서", password=pfx_pw,
+         data=pkcs12.serialize_key_and_certificates(b"test", priv, cert, None, serialization.BestAvailableEncryption(pfx_pw.encode())).hex()),
+    dict(name="SHA1-3DES(구형) + 인증서", password=pfx_pw, data=pkcs12.serialize_key_and_certificates(b"test", priv, cert, None, legacy).hex()),
+    dict(name="암호 없음", password="", data=pkcs12.serialize_key_and_certificates(b"test", priv, None, None, serialization.NoEncryption()).hex()),
+]
+out["certPem"], out["pubPem"], out["jwk"] = cert_pem, pub_pem, jwk
+
 json.dump(out, open(os.path.join(HERE, "vectors_extra.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 print(f"fernet {len(out['fernet'])}, jwe {len(out['jwe'])}, hmac {len(out['hmac'])}, keyHash {len(kh)}, "
       f"compress {len(out['compress'])}, format {len(samples)}, npki 2 → vectors_extra.json")

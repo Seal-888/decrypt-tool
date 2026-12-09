@@ -52,8 +52,9 @@ decrypt-tool auto -d @cipher.b64
 | RSA 패딩 | OAEP(SHA-1/256/384/512), PKCS#1 v1.5 |
 | 비밀번호 KDF | EVP_BytesToKey(MD5/SHA-1/256/384/512), PBKDF2(같은 해시), scrypt |
 | 비밀번호 형식 | OpenSSL `Salted__` 헤더(`U2FsdGVkX1...`) 자동 인식, 솔트 따로 입력, 솔트 없음(`-nosalt`) |
-| 개인키 형식 | PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2), DER |
+| 개인키 형식 | PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2), DER, PKCS#12(`.pfx`·`.p12`: PBES2-AES·SHA1-3DES) |
 | 개인키 추가 형식 | 구형 암호화 PEM(`Proc-Type: 4,ENCRYPTED`), PBES2 + SEED/ARIA-CBC, 공동·금융인증서 개인키 `signPri.key`(seedCBCWithSHA1) |
+| JWT(JWS) | 헤더·클레임·발급/만료 시각 보기, 서명 확인 HS256/384/512 · RS256/384/512 · PS256/384/512 (키: 비밀키, PEM 공개키·인증서·JWK·개인키) |
 | 토큰 | Fernet, JWE Compact (alg: RSA-OAEP·RSA-OAEP-256·RSA1_5·dir·A128/192/256KW / enc: A128/192/256GCM·A128CBC-HS256·A192CBC-HS384·A256CBC-HS512 / zip=DEF) |
 | 키 유도 | 키 = MD5·SHA-1·SHA-256·SHA-384·SHA-512(입력값) |
 | 무결성 | HMAC 검증(Encrypt-then-MAC): 암호문 끝 HMAC을 복호화 전에 확인 |
@@ -215,7 +216,15 @@ python cli/decrypt.py sym -a aes -m cbc --iv-prefix 16 --hmac-key @mac_key.hex -
 | `--hmac-len` | 끝에 붙은 HMAC 길이. 기본은 해시 전체 길이(SHA-256이면 32) |
 | `--hmac-scope` | HMAC 계산 범위. `all`=HMAC 앞의 입력 전체(기본), `iv-ct`=IV+암호문, `ct`=암호문만 |
 
-### 토큰 (Fernet · JWE)
+### 토큰 (JWT · JWE · Fernet)
+
+```powershell
+python cli/decrypt.py jwt -d @token.jwt --public-key @public.pem
+```
+
+```powershell
+python cli/decrypt.py jwt -d @token.jwt -k "HS256-비밀키"
+```
 
 ```powershell
 python cli/decrypt.py fernet -k @fernet.key -d @token.txt
@@ -230,7 +239,8 @@ python cli/decrypt.py jwe -k @aes256.key -d @token.jwe
 ```
 
 - Fernet은 토큰 생성 시각을 함께 보여줍니다. `--ttl 3600`을 주면 만료된 토큰을 오류로 처리합니다.
-- JWE는 헤더의 `alg`가 RSA 계열이면 `--private-key`, `dir`·`A128KW`·`A192KW`·`A256KW`면 `-k`를 씁니다. 3부분짜리 JWT(JWS)는 서명이라 복호화 대상이 아닙니다.
+- JWE는 헤더의 `alg`가 RSA 계열이면 `--private-key`, `dir`·`A128KW`·`A192KW`·`A256KW`면 `-k`를 씁니다. 
+- `jwt`는 서명된 JWT(3부분)의 페이로드를 출력하고, 헤더와 발급·만료 시각을 stderr에 보여줍니다. 키를 주면 서명을 확인하고, 맞지 않으면 오류(종료 코드 1)로 끝납니다. 키 없이 실행하면 내용만 보여주고 서명은 확인하지 않았다고 알립니다. ES·EdDSA 서명 확인은 지원하지 않습니다.
 
 ### 공동·금융인증서 개인키 (signPri.key)
 
@@ -274,10 +284,11 @@ python cli/decrypt.py sym -k @key.hex -i @iv.hex -d @data.b64 --out-format hexdu
 - 자동 탐색 탭은 CLI `auto`와 같은 규칙으로 후보를 찾고, "이 설정으로 복호화"를 누르면 해당 탭으로 설정을 옮겨 바로 복호화합니다.
 - "IV가 암호문 앞에 붙어 있음", "여러 건 일괄 처리(한 줄에 하나)"를 체크해 CLI의 `--iv-prefix`, `--lines`와 같은 처리를 할 수 있습니다.
 
-- 토큰 탭은 Fernet·JWE를 자동 구분하고, JWE의 alg가 RSA면 개인키 입력란을 보여줍니다.
+- 토큰 탭은 JWT·JWE·Fernet을 자동 구분합니다. JWT는 키 없이도 내용을 보여주고(UNVERIFIED 도장), 비밀키나 공개키를 넣으면 서명을 확인합니다(VALIDATED / VOID). JWE의 alg가 RSA면 개인키 입력란을 보여줍니다.
+- 자동 탐색은 진행률 막대를 보여주고, 진행 중에 버튼을 다시 누르거나 `Esc`를 누르면 중단합니다. 중단해도 그때까지 찾은 후보는 보여줍니다.
 - 대칭키 탭의 "키 유도"로 키 = 해시(입력값) 방식을, "끝에 HMAC이 붙어 있음"으로 HMAC 검증을 씁니다.
 - 결과 칸은 형식(gzip·JSON 등)을 알려주고, "압축 해제"·"Hexdump" 버튼으로 결과를 해석합니다.
-- 공동·금융인증서 `signPri.key`는 RSA 개인키의 "파일 열기"로 불러오고 인증서 비밀번호를 패스프레이즈에 넣습니다.
+- 공동·금융인증서 `signPri.key`와 PKCS#12(`.pfx`·`.p12`)는 RSA 개인키의 "파일 열기"로 불러오고 비밀번호를 패스프레이즈에 넣습니다.
 - 엔진(`web/decrypt-core.js`)은 순수 JavaScript로 구현했고, 외부 라이브러리를 쓰지 않습니다.
 - CSP(`connect-src 'none'`)로 외부 연결을 막아 두었습니다. 입력한 키와 데이터는 페이지 밖으로 나가지 않습니다.
 - WebCrypto가 있으면 해시·PBKDF2 계산에만 쓰고, 없으면(예: `http://` 사내 서버) 순수 JS로 계산합니다.
