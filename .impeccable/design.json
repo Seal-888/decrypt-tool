@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-09T00:00:00Z",
+  "title": "Design System: Decrypt Tool",
+  "provenance": {
+    "source": "web/template.html (built to web/decrypt.html by web/build.py)",
+    "direction": ".impeccable/surfaces/web-template-html.md",
+    "seed": "76b727cd372191ff",
+    "form": "vernacular-ephemera-jet-age-ticket-wallet"
+  },
+  "extensions": {
+    "colorMeta": {
+      "carrier-navy": { "role": "primary", "displayName": "Carrier Navy", "tonalRamp": ["#050B1A", "#0D1B3D", "#1B2C55", "#33446E", "#5A6A90", "#8F9BB8", "#C9D0E0", "#EEF0F6"] },
+      "jet-red": { "role": "secondary", "displayName": "Jet Red", "tonalRamp": ["#4E0B0E", "#7E1318", "#B71D24", "#D7262D", "#E2575C", "#EC8E91", "#F6C6C8", "#FBEAEA"] },
+      "carbon-purple": { "role": "tertiary", "displayName": "Carbon Purple", "tonalRamp": ["#1A1034", "#2B1C52", "#4B2E83", "#5A4A86", "#8670B8", "#C9BBE6", "#E6DEF5", "#F5F1FB"] },
+      "carbon-stock": { "role": "tertiary", "displayName": "Carbon-Copy Lavender" },
+      "stock-white": { "role": "neutral", "displayName": "Stock White" },
+      "coupon-white": { "role": "neutral", "displayName": "Coupon White" },
+      "ink": { "role": "neutral", "displayName": "Ink" },
+      "muted": { "role": "neutral", "displayName": "Muted Ink" },
+      "validated-green": { "role": "status", "displayName": "Validated Green" }
+    },
+    "typographyMeta": {
+      "wordmark": { "displayName": "Wordmark", "purpose": "DECRYPT TOOL in the header; uppercase Latin livery." },
+      "stamp": { "displayName": "Stamp", "purpose": "VALIDATED / DECRYPTED / ESTIMATED / VOID, rotated -5deg." },
+      "readout-label": { "displayName": "Readout Label", "purpose": "Unit label (BYTES) beside the carbon numeral." },
+      "headline": { "displayName": "Section Head", "purpose": "Group and result heads after the red ///; Hangul via Do Hyeon UI subset." },
+      "title": { "displayName": "Tab Plate", "purpose": "Header tabs." },
+      "label": { "displayName": "Label", "purpose": "Field labels, buttons, segments, table heads." },
+      "body": { "displayName": "Body", "purpose": "Messages, notes, hints; any result-derived Korean." },
+      "numeral": { "displayName": "Carbon Numeral", "purpose": "Byte-count readout." },
+      "data": { "displayName": "Data", "purpose": "Input values and output text." },
+      "hexdump": { "displayName": "Hexdump", "purpose": "Output in Hexdump view, wrap=off with horizontal scroll." }
+    },
+    "shadows": [],
+    "motion": [
+      { "name": "state-fade", "value": "150ms ease-out", "purpose": "Background, color and border-color changes on buttons, tabs and inputs." },
+      { "name": "stamp-press", "value": "220ms cubic-bezier(.2, .9, .3, 1)", "purpose": "Stamp lands from scale 1.35 and 0 opacity. Removed under prefers-reduced-motion." }
+    ],
+    "breakpoints": [
+      { "name": "compact", "value": "720px", "purpose": "max-width: tabs wrap and lose the chamfer, grids go single-column, 16px padding." },
+      { "name": "two-column", "value": "1080px", "purpose": "min-width: coupon 1fr + sticky stub 380-440px." }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The single jet-red action: decrypt.",
+      "html": "<button class=\"ds-btn-primary\">복호화</button>",
+      "css": ".ds-btn-primary { background: #D7262D; color: #fff; border: 1.5px solid #D7262D; border-radius: 3px; padding: 10px 28px; font: 400 21px \"Do Hyeon\", \"Malgun Gothic\", sans-serif; letter-spacing: 0.04em; cursor: pointer; transition: background-color .15s ease-out; } .ds-btn-primary:hover { background: #B71D24; border-color: #B71D24; } .ds-btn-primary:focus-visible { outline: 2px solid #4B2E83; outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Navy-outlined paper button; inverts on hover.",
+      "html": "<button class=\"ds-btn\">복사</button>",
+      "css": ".ds-btn { background: #fff; color: #0D1B3D; border: 1.5px solid #0D1B3D; border-radius: 3px; padding: 8px 14px; font: 400 15px \"Do Hyeon\", \"Malgun Gothic\", sans-serif; cursor: pointer; transition: background-color .15s ease-out, color .15s ease-out; } .ds-btn:hover { background: #0D1B3D; color: #fff; } .ds-btn:focus-visible { outline: 2px solid #4B2E83; outline-offset: 2px; }"
+    },
+    {
+      "name": "Tab Plates",
+      "kind": "nav",
+      "refersTo": "tab-plate",
+      "description": "Chamfered ticket-head tabs on the navy header with the red livery stripe.",
+      "html": "<div class=\"ds-head\"><nav class=\"ds-nav\"><button aria-selected=\"true\">대칭키</button><button aria-selected=\"false\">RSA</button><button aria-selected=\"false\">자동 탐색</button></nav></div>",
+      "css": ".ds-head { background: #0D1B3D; padding: 16px 16px 0; border-bottom: 4px solid #D7262D; } .ds-nav { display: flex; gap: 6px; } .ds-nav button { border: 1px solid #33446E; border-bottom: 0; background: transparent; color: #DDE2EE; padding: 9px 18px 8px; font: 400 16px/1.3 \"Do Hyeon\", \"Malgun Gothic\", sans-serif; clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%, 0 8px); border-radius: 3px 3px 0 0; cursor: pointer; transition: background-color .15s ease-out, color .15s ease-out; } .ds-nav button:hover { background: #1B2C55; color: #fff; } .ds-nav button[aria-selected=\"true\"] { background: #fff; border-color: #fff; color: #0D1B3D; } .ds-nav button:focus-visible { outline: 2px solid #D7262D; outline-offset: -4px; }"
+    },
+    {
+      "name": "Input Field",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Navy Do Hyeon label over a mono value field with purple focus.",
+      "html": "<div class=\"ds-field\"><label for=\"ds-k\">키</label><input id=\"ds-k\" value=\"000102030405060708090a0b0c0d0e0f\"><div class=\"ds-hint\">16바이트 · hex</div></div>",
+      "css": ".ds-field { display: flex; flex-direction: column; gap: 6px; } .ds-field label { font: 400 15px/1.35 \"Do Hyeon\", \"Malgun Gothic\", sans-serif; color: #0D1B3D; } .ds-field input { font: 12.5px \"Martian Mono\", ui-monospace, Consolas, monospace; letter-spacing: -0.01em; color: #1A1F2B; background: #fff; border: 1px solid #9AA3B8; border-radius: 3px; padding: 8px 10px; caret-color: #4B2E83; transition: border-color .15s ease-out; } .ds-field input:hover { border-color: #33446E; } .ds-field input:focus { outline: 2px solid #4B2E83; outline-offset: 0; border-color: #4B2E83; } .ds-hint { font-size: 13px; color: #1C6B3A; }"
+    },
+    {
+      "name": "Coupon with Perforation",
+      "kind": "card",
+      "refersTo": "coupon",
+      "description": "Navy head band, then a dashed perforation with punched notches between groups.",
+      "html": "<div class=\"ds-coupon\"><div class=\"ds-band\"><span>///</span>대칭키</div><div class=\"ds-grp\">입력</div><div class=\"ds-grp ds-perf\"><h2><span>///</span>암호문</h2></div></div>",
+      "css": ".ds-coupon { background: #fff; border: 1.5px solid #0D1B3D; border-radius: 4px; padding: 0 24px; overflow: hidden; font: 14px/1.55 \"Malgun Gothic\", sans-serif; color: #1A1F2B; } .ds-band { margin: 0 -24px; padding: 10px 24px; background: #0D1B3D; color: #fff; font: 400 20px/1.3 \"Do Hyeon\", \"Malgun Gothic\", sans-serif; } .ds-band span, .ds-grp h2 span { margin-right: 8px; font: 800 18px \"Sofia Sans Condensed\", \"Arial Narrow\", sans-serif; color: #D7262D; letter-spacing: -0.06em; } .ds-grp { position: relative; padding: 24px 0; } .ds-grp h2 { margin: 0; font: 400 20px/1.3 \"Do Hyeon\", \"Malgun Gothic\", sans-serif; color: #0D1B3D; } .ds-perf { border-top: 1.5px dashed #0D1B3D; } .ds-perf::before, .ds-perf::after { content: \"\"; position: absolute; top: -9px; width: 16px; height: 16px; border-radius: 50%; background: #F2F2F0; border: 1.5px solid #0D1B3D; } .ds-perf::before { left: -33px; } .ds-perf::after { right: -33px; }"
+    },
+    {
+      "name": "Readout and Stamp",
+      "kind": "custom",
+      "description": "Signature: carbon-numeral byte count with a rotated state stamp (validated / decrypted / estimated / void).",
+      "html": "<div class=\"ds-readout\"><span class=\"ds-rnum\">128</span><span class=\"ds-rlab\"><b>BYTES</b><span>UTF-8 텍스트</span></span><span class=\"ds-stamp\">VALIDATED</span></div><div class=\"ds-readout\"><span class=\"ds-rnum\">64</span><span class=\"ds-rlab\"><b>BYTES</b><span>추정</span></span><span class=\"ds-stamp ds-est\">ESTIMATED</span></div><div class=\"ds-readout\"><span class=\"ds-rnum\">0</span><span class=\"ds-rlab\"><b>BYTES</b><span></span></span><span class=\"ds-stamp ds-void\">VOID</span></div>",
+      "css": ".ds-readout { display: flex; align-items: flex-end; gap: 12px; min-height: 52px; background: #fff; padding: 8px 16px; } .ds-rnum { font: 400 38px/1 \"Martian Mono\", ui-monospace, monospace; color: #4B2E83; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; } .ds-rlab { display: flex; flex-direction: column; gap: 2px; padding-bottom: 2px; } .ds-rlab b { font: 800 14px/1 \"Sofia Sans Condensed\", \"Arial Narrow\", sans-serif; letter-spacing: 0.1em; color: #0D1B3D; } .ds-rlab span { font-size: 13px; color: #4A5368; } .ds-stamp { margin-left: auto; align-self: center; border: 3px solid currentColor; border-radius: 4px; padding: 3px 12px 2px; font: 800 20px/1.1 \"Sofia Sans Condensed\", \"Arial Narrow\", sans-serif; letter-spacing: 0.16em; transform: rotate(-5deg); color: #1C6B3A; } .ds-est { color: #4B2E83; border-style: dashed; } .ds-void { color: #D7262D; }"
+    },
+    {
+      "name": "Carbon Output",
+      "kind": "input",
+      "refersTo": "carbon-output",
+      "description": "Read-only result on lavender carbon stock.",
+      "html": "<textarea class=\"ds-out\" readonly>Hello, ticket.</textarea>",
+      "css": ".ds-out { width: 100%; min-height: 120px; font: 12.5px/1.6 \"Martian Mono\", ui-monospace, Consolas, monospace; letter-spacing: -0.01em; background: #E6DEF5; border: 1px solid #C9BBE6; color: #2B1C52; border-radius: 3px; padding: 8px 10px; } .ds-out:focus { outline: 2px solid #4B2E83; border-color: #4B2E83; }"
+    },
+    {
+      "name": "Segmented Control",
+      "kind": "chip",
+      "description": "Output-format switch; pressed segment fills navy.",
+      "html": "<div class=\"ds-seg\"><button aria-pressed=\"true\">텍스트</button><button aria-pressed=\"false\">Hex</button><button aria-pressed=\"false\">Hexdump</button></div>",
+      "css": ".ds-seg { display: inline-flex; border: 1.5px solid #0D1B3D; border-radius: 3px; overflow: hidden; } .ds-seg button { border: 0; background: #fff; padding: 4px 11px; font: 400 15px/1.3 \"Do Hyeon\", \"Malgun Gothic\", sans-serif; color: #0D1B3D; cursor: pointer; } .ds-seg button + button { border-left: 1px solid #C3C8D4; } .ds-seg button[aria-pressed=\"true\"] { background: #0D1B3D; color: #fff; } .ds-seg button:focus-visible { outline: 2px solid #4B2E83; outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Jet-Age Ticket Wallet",
+    "overview": "A decryption run is one ticket. The settings are the itinerary coupon on the left; the result is the carbon-copy stub on the right, stamped with what actually happened. Carrier navy frames the shell, jet red is spent on the one action and on failure, and carbon purple carries every number and byte the tool reports. Paper is flat and printed: hairline navy rules, dashed perforations with punched half-circle notches, no shadows.\n\nDensity is that of a working form, not a landing page. Every value shows its length, format, and failure reason beside it; the stub stays pinned so the stamp is always in view.",
+    "keyCharacteristics": [
+      "Navy header with a 4px jet-red livery stripe and clipped-corner tab plates.",
+      "White coupon on stock-white ground, 1.5px navy border, navy head band on the first group.",
+      "Dashed perforations with 16px half-circle notches between groups and above the result.",
+      "State stamp (VALIDATED / DECRYPTED / ESTIMATED / VOID) beside a carbon-numeral byte count.",
+      "Result printed on lavender carbon stock."
+    ],
+    "rules": [
+      { "name": "The One Red Rule", "body": "Jet red marks the primary action, the livery stripe, the \"///\" mark, focus on tabs, and VOID. Nothing else is red; a second red button is a defect.", "section": "colors" },
+      { "name": "The Carbon Rule", "body": "Any number or byte the tool reports is printed in carbon purple (or carbon ink on lavender). Prose never is.", "section": "colors" },
+      { "name": "The Subset Rule", "body": "Do Hyeon ships only the Hangul glyphs the UI strings use. It is for fixed UI copy; any user- or result-derived Korean text is set in the system sans, or it renders in fallback mid-word.", "section": "typography" },
+      { "name": "The Hexdump Rule", "body": "Hexdump drops Martian Mono's width and tracking for a system monospace at 11px with wrap off and horizontal scroll, so 16-byte rows stay aligned.", "section": "typography" },
+      { "name": "The Printed Paper Rule", "body": "Surfaces are separated by rules, perforations and stock color, never by shadow, blur or gradient.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do keep red to the primary action, livery stripe, \"///\" mark, tab focus and VOID.",
+      "Do print every reported number in Martian Mono carbon purple, tabular.",
+      "Do separate groups with the dashed perforation and notches, not with gaps or cards.",
+      "Do use purple focus outlines on forms and buttons, red only on tabs over navy.",
+      "Do keep everything inline: fonts as data URIs under CSP default-src 'none', no network, no raster assets."
+    ],
+    "donts": [
+      "Don't add shadows, gradients or blur; this is printed paper.",
+      "Don't stamp VOID before a real decrypt attempt, or VALIDATED on an unverified result; ESTIMATED is the guess state.",
+      "Don't set result-derived or user-typed Korean in Do Hyeon; the subset will not have the glyphs.",
+      "Don't use Sofia Sans Condensed for Hangul; it is the Latin livery face only."
+    ]
+  }
+}
