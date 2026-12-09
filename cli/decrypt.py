@@ -466,7 +466,8 @@ def _is_pfx(blob: bytes) -> bool:
         return False
 
 
-def load_private_key(blob: bytes, passphrase: bytes | None) -> RSAPrivateKey:
+def load_private_key(blob: bytes, passphrase: bytes | None, any_type: bool = False) -> RSAPrivateKey:
+    """any_type=True면 RSA가 아닌 개인키(EC 등)도 돌려준다 (서명 확인용 공개키 추출)"""
     if not blob.lstrip().startswith(b"-----") and not _is_pfx(blob):
         try:   # base64로 붙여넣은 바이너리 키(PFX 등)
             raw = base64.b64decode(b"".join(blob.split()), validate=True)
@@ -482,7 +483,7 @@ def load_private_key(blob: bytes, passphrase: bytes | None) -> RSAPrivateKey:
             raise DecryptError(f"PKCS#12 파일을 열 수 없습니다. 패스프레이즈를 확인하세요. ({e})")
         if key is None:
             raise DecryptError("PKCS#12 파일에서 개인키를 찾지 못했습니다.")
-        if not isinstance(key, RSAPrivateKey):
+        if not any_type and not isinstance(key, RSAPrivateKey):
             raise DecryptError("RSA 개인키가 아닙니다.")
         return key
     loaders = (serialization.load_pem_private_key, serialization.load_der_private_key)
@@ -513,7 +514,7 @@ def load_private_key(blob: bytes, passphrase: bytes | None) -> RSAPrivateKey:
             key = serialization.load_der_private_key(plain, password=None)
         except Exception as e:
             raise DecryptError(f"복호화한 개인키를 읽을 수 없습니다. ({e})")
-    if not isinstance(key, RSAPrivateKey):
+    if not any_type and not isinstance(key, RSAPrivateKey):
         raise DecryptError("RSA 개인키가 아닙니다.")
     return key
 
@@ -828,7 +829,9 @@ AUTO_PW_KEYS = (("aes", 32), ("aes", 16), ("aes", 24), ("aria", 32), ("aria", 16
                 ("blowfish", 16), ("idea", 16), ("chacha20", 32), ("chacha20-poly1305", 32), ("rc4", 16))
 
 
-JWS_ALGS = ("HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512")
+JWS_ALGS = ("HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512")
+ES_CURVES = {"ES256": "secp256r1", "ES384": "secp384r1", "ES512": "secp521r1"}
+JWK_CURVES = {"P-256": "SECP256R1", "P-384": "SECP384R1", "P-521": "SECP521R1"}
 
 
 def jws_parse(token: str):
@@ -847,10 +850,10 @@ def jws_parse(token: str):
 
 
 def load_public_key(blob: bytes, passphrase: bytes | None = None):
-    """RSA 공개키 객체 또는 ('oct', 바이트). PEM 공개키·인증서·JWK·개인키(PEM·DER·PFX)"""
+    """RSA·EC 공개키 객체 또는 ('oct', 바이트). PEM 공개키·인증서·JWK·개인키(PEM·DER·PFX)"""
     import json
     from cryptography import x509
-    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
     t = blob.strip()
     if t.startswith(b"{"):
         try:
@@ -863,7 +866,13 @@ def load_public_key(blob: bytes, passphrase: bytes | None = None):
             return rsa.RSAPublicNumbers(int.from_bytes(b64url(j["e"]), "big"), int.from_bytes(b64url(j["n"]), "big")).public_key()
         if j.get("kty") == "oct" and j.get("k"):
             return ("oct", b64url(j["k"]))
-        raise DecryptError(f"지원하지 않는 JWK입니다 (kty {j.get('kty')}). RSA 또는 oct만 지원합니다.")
+        if j.get("kty") == "EC" and j.get("crv") in JWK_CURVES and j.get("x") and j.get("y"):
+            try:
+                return ec.EllipticCurvePublicNumbers(int.from_bytes(b64url(j["x"]), "big"), int.from_bytes(b64url(j["y"]), "big"),
+                                                     getattr(ec, JWK_CURVES[j["crv"]])()).public_key()
+            except ValueError:
+                raise DecryptError("JWK의 EC 좌표가 곡선 위의 점이 아닙니다.")
+        raise DecryptError(f"지원하지 않는 JWK입니다 (kty {j.get('kty')}, crv {j.get('crv')}). RSA, EC(P-256·P-384·P-521), oct만 지원합니다.")
     pub = None
     for fn in (serialization.load_pem_public_key, serialization.load_der_public_key,
                lambda b: x509.load_pem_x509_certificate(b).public_key(), lambda b: x509.load_der_x509_certificate(b).public_key()):
@@ -873,9 +882,9 @@ def load_public_key(blob: bytes, passphrase: bytes | None = None):
         except Exception:  # noqa: BLE001  (형식이 다르면 다음 로더)
             continue
     if pub is None:
-        pub = load_private_key(blob, passphrase).public_key()
-    if not isinstance(pub, rsa.RSAPublicKey):
-        raise DecryptError("RSA 공개키가 아닙니다. EC·EdDSA 서명 확인은 지원하지 않습니다.")
+        pub = load_private_key(blob, passphrase, any_type=True).public_key()
+    if not isinstance(pub, (rsa.RSAPublicKey, ec.EllipticCurvePublicKey)):
+        raise DecryptError("RSA·EC 공개키가 아닙니다. EdDSA 서명 확인은 지원하지 않습니다.")
     return pub
 
 
@@ -896,7 +905,23 @@ def jws_verify(header, signing_input: bytes, sig: bytes, *, key: bytes | None = 
         if not _h.compare_digest(_h.new(key, signing_input, "sha" + alg[2:]).digest(), sig):
             raise DecryptError(f"{alg} 서명이 맞지 않습니다. 비밀키가 다르거나 토큰이 변조됐습니다.")
         return
-    if pub is None or isinstance(pub, tuple):
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
+    if alg.startswith("ES"):
+        if not isinstance(pub, ec.EllipticCurvePublicKey):
+            raise DecryptError(f"{alg} 서명을 확인하려면 EC 공개키(PEM·인증서·JWK)가 필요합니다.")
+        if pub.curve.name != ES_CURVES[alg]:
+            raise DecryptError(f"{alg}에는 {ES_CURVES[alg]} 곡선 키가 필요한데, 받은 키는 {pub.curve.name}입니다.")
+        n = (pub.curve.key_size + 7) // 8
+        if len(sig) != 2 * n:
+            raise DecryptError(f"{alg} 서명이 맞지 않습니다. 서명 길이({len(sig)})가 {2 * n}바이트(r‖s)가 아닙니다.")
+        from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+        der = encode_dss_signature(int.from_bytes(sig[:n], "big"), int.from_bytes(sig[n:], "big"))
+        try:
+            pub.verify(der, signing_input, ec.ECDSA(h))
+        except InvalidSignature:
+            raise DecryptError(f"{alg} 서명이 맞지 않습니다. 공개키가 다르거나 토큰이 변조됐습니다.")
+        return
+    if not isinstance(pub, rsa.RSAPublicKey):
         raise DecryptError(f"{alg} 서명을 확인하려면 RSA 공개키(PEM·인증서·JWK)가 필요합니다.")
     pad = asym_padding.PKCS1v15() if alg[0] == "R" else asym_padding.PSS(asym_padding.MGF1(h), h.digest_size)
     try:
@@ -1320,11 +1345,11 @@ def build_parser():
     jw.add_argument("--show-header", action="store_true", help="JWE 헤더를 stderr에 표시")
     add_out_args(jw)
 
-    jt = sub.add_parser("jwt", help="JWT(JWS) 헤더·클레임 보기와 서명 확인 (HS·RS·PS 256/384/512)")
+    jt = sub.add_parser("jwt", help="JWT(JWS) 헤더·클레임 보기와 서명 확인 (HS·RS·PS·ES 256/384/512)")
     jt.add_argument("-d", "--data", required=True, help="JWT 토큰 (@파일, - 는 stdin)")
     jt.add_argument("-k", "--key", help="HS256/384/512 비밀키")
     jt.add_argument("--key-enc", choices=ENCODINGS, default="utf8", help="비밀키 인코딩 (기본 utf8: 문자열 그대로)")
-    jt.add_argument("--public-key", help="RS·PS 계열 공개키: PEM 공개키·인증서·JWK, 또는 개인키(PEM·DER·PFX)")
+    jt.add_argument("--public-key", help="RS·PS·ES 계열 공개키: PEM 공개키·인증서·JWK, 또는 개인키(PEM·DER·PFX)")
     jt.add_argument("--passphrase", help="개인키·PFX 패스프레이즈 ('-'면 프롬프트)")
     add_out_args(jt)
 

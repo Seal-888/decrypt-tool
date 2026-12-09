@@ -77,6 +77,7 @@
   input:disabled { background: var(--stock); color: var(--muted); }
   input[type=checkbox] { width: auto; }
   textarea { resize: vertical; min-height: 96px; line-height: 1.6; }
+  textarea.drop { outline: 2px dashed var(--purple); outline-offset: 2px; border-color: var(--purple); }
   select.enc { width: 92px; flex: none; padding: 3px 8px; font: 500 12px var(--mono); color: var(--purple); }
   .hint { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .hint:empty { display: none; }
@@ -207,7 +208,7 @@
   <!-- 토큰 -->
   <section class="group" data-show="token">
     <h2>토큰 (JWT · JWE · Fernet)</h2>
-    <p class="note">아래 입력값의 '토큰' 칸에 토큰을 넣으세요. 점으로 구분된 3부분이면 JWT(서명), 5부분이면 JWE(암호화), gAAAAA…로 시작하면 Fernet으로 처리합니다. JWT는 키 없이도 내용을 보여주고, HS 계열은 비밀키, RS·PS 계열은 공개키·인증서·JWK를 넣으면 서명까지 확인합니다.</p>
+    <p class="note">아래 입력값의 '토큰' 칸에 토큰을 넣으세요. 점으로 구분된 3부분이면 JWT(서명), 5부분이면 JWE(암호화), gAAAAA…로 시작하면 Fernet으로 처리합니다. JWT는 키 없이도 내용을 보여주고, HS 계열은 비밀키, RS·PS·ES 계열은 공개키·인증서·JWK를 넣으면 서명까지 확인합니다.</p>
     <div class="field" id="f-tkey">
       <div class="fhead">
         <label for="tkey" id="tkey-label">키 (Fernet: base64url 44자 / JWE: 대칭키)</label>
@@ -308,10 +309,10 @@
     <div class="field">
       <div class="fhead">
         <label for="pem" id="pem-label">개인키 (PEM, base64/hex DER, PFX)</label>
-        <div class="ftools"><button class="btn sm" type="button" data-load="pem">파일 열기</button></div>
+        <div class="ftools"><button class="btn sm" type="button" data-load="pem" title="파일을 이 칸에 끌어다 놓아도 됩니다">파일 열기</button></div>
       </div>
       <textarea id="pem" class="mono" rows="5" spellcheck="false" autocomplete="off" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea>
-      <div class="hint" id="pem-hint">PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2), 구형 암호화 PEM(Proc-Type: 4,ENCRYPTED), PKCS#12(.pfx·.p12), 공동·금융인증서 개인키 signPri.key(파일 열기) 지원</div>
+      <div class="hint" id="pem-hint">PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2), 구형 암호화 PEM(Proc-Type: 4,ENCRYPTED), PKCS#12(.pfx·.p12), 공동·금융인증서 개인키 signPri.key 지원. 파일은 버튼으로 열거나 이 칸에 끌어다 놓으면 됩니다</div>
     </div>
     <div class="grid">
       <div class="field" style="grid-column: span 2">
@@ -412,7 +413,7 @@
       <div class="fhead">
         <label for="data">암호문</label>
         <div class="ftools">
-          <button class="btn sm" type="button" data-load="data">파일 열기</button>
+          <button class="btn sm" type="button" data-load="data" title="파일을 페이지에 끌어다 놓아도 됩니다">파일 열기</button>
           <select class="enc" id="data-enc" aria-label="암호문 인코딩"></select>
         </div>
       </div>
@@ -525,7 +526,7 @@
         <tr><td>비밀번호</td><td>OpenSSL enc · CryptoJS의 Salted__ 형식 자동 인식. KDF: EVP_BytesToKey(MD5/SHA), PBKDF2(SHA-1/256/384/512), scrypt. IV를 비우면 KDF 출력에서 유도</td></tr>
         <tr><td>IV·태그 위치</td><td>IV가 암호문 앞에 붙은 형식(IV‖암호문), AEAD 태그가 끝 또는 IV 바로 뒤에 붙은 형식, 솔트‖IV‖암호문 형식</td></tr>
         <tr><td>일괄 처리</td><td>한 줄에 암호문 하나씩 넣으면 줄마다 복호화합니다. 실패한 줄은 #ERROR로 표시합니다. CSV 열 처리는 CLI(--csv-column)에서 지원합니다.</td></tr>
-        <tr><td>JWT</td><td>헤더·클레임(발급·만료 시각) 보기, 서명 확인: HS256/384/512(비밀키), RS256/384/512·PS256/384/512(공개키 PEM·인증서·JWK·개인키). ES·EdDSA는 내용만 표시</td></tr>
+        <tr><td>JWT</td><td>헤더·클레임(발급·만료 시각) 보기, 서명 확인: HS256/384/512(비밀키), RS256/384/512·PS256/384/512(RSA 공개키), ES256/384/512(EC P-256·P-384·P-521 공개키). 키는 PEM 공개키·인증서·JWK·개인키 모두 가능. EdDSA는 내용만 표시</td></tr>
         <tr><td>토큰</td><td>Fernet, JWE Compact(alg: RSA-OAEP·RSA-OAEP-256·RSA1_5·dir·A128/192/256KW, enc: A128/192/256GCM·A128CBC-HS256·A192CBC-HS384·A256CBC-HS512, zip=DEF)</td></tr>
         <tr><td>키 유도</td><td>키 = MD5·SHA-1·SHA-256·SHA-384·SHA-512(입력값). 해시가 키보다 길면 알고리즘이 받는 가장 긴 길이만큼 앞부분을 씁니다</td></tr>
         <tr><td>HMAC</td><td>암호문 끝에 붙은 HMAC(Encrypt-then-MAC)을 복호화 전에 검증합니다</td></tr>
@@ -576,7 +577,7 @@
     $("run").textContent = tab === "auto" ? "자동 탐색" : "복호화";
     document.querySelector('label[for="data"]').textContent = tab === "token" ? "토큰" : "암호문";
     $("f-hmac").classList.toggle("hidden", !["sym", "hybrid"].includes(tab) || !$("usehmac").checked);
-    if (tab === "token") tokenUi(); else rsaLabels(false);
+    if (tab === "token") tokenUi(); else rsaLabels(false);   // false = 개인키
     $("f-reckey").classList.toggle("hidden", !["sym", "hybrid", "password", "token"].includes(tab) || !$("reckey").value || state.reckeyTab !== tab);
     refresh();
   }
@@ -657,9 +658,9 @@
   $("usehmac").addEventListener("change", () => $("f-hmac").classList.toggle("hidden", !$("usehmac").checked));
   $("keyhash").addEventListener("change", () => { $("f-khlen").classList.toggle("hidden", !val("keyhash")); updateHints(); });
   $("khlen").addEventListener("input", updateHints);
-  // RSA 키 칸: JWT RS·PS 서명 확인일 때는 공개키 칸으로
+  // RSA 키 칸: JWT RS·PS·ES 서명 확인일 때는 공개키 칸으로 (pub: false | "RSA" | "EC")
   function rsaLabels(pub) {
-    $("p-rsa-h").textContent = pub ? "RSA 공개키" : "RSA 개인키";
+    $("p-rsa-h").textContent = pub ? `${pub} 공개키` : "RSA 개인키";
     $("pem-label").textContent = pub ? "공개키 (PEM 공개키 · 인증서 · JWK, 또는 개인키)" : "개인키 (PEM, base64/hex DER, PFX)";
     $("pem").placeholder = pub ? "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----" : "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----";
   }
@@ -676,7 +677,7 @@
       jws = true;
       try {
         const h = C.jwsParse(t).header, alg = String(h.alg);
-        pub = /^(RS|PS)/.test(alg);
+        pub = /^(RS|PS)/.test(alg) ? "RSA" : /^ES/.test(alg) ? "EC" : false;
         info = `JWT · alg ${alg}` + (h.kid ? ` · kid ${h.kid}` : "") + (alg === "none" ? " · 서명 없음" : " · 키를 넣으면 서명까지 확인합니다");
       } catch (e) { info = e.message; }
     } else if (t) info = /^gAAAAA/.test(t) ? "Fernet 토큰" : "Fernet 토큰으로 처리합니다";
@@ -775,30 +776,49 @@
     $("key-eye").textContent = show ? "숨기기" : "보기";
   });
 
-  // ---------- 파일 열기
+  // ---------- 파일 열기 · 끌어다 놓기 (파일은 브라우저 안에서만 읽음)
+  async function loadFile(target, f) {
+    const buf = new Uint8Array(await f.arrayBuffer());
+    let text;
+    try { text = C.utf8dec(buf); } catch (e) { text = null; }
+    if (target === "data" && (text === null || /[\x00-\x08\x0e-\x1f]/.test(text))) {
+      $("data").value = C.toB64(buf); $("data-enc").value = "base64";   // 바이너리 → base64로 표시
+    } else if (text === null) {
+      $(target).value = C.toB64(buf);                                     // DER 바이너리 키
+    } else {
+      $(target).value = text.trim();
+    }
+    $(target).dispatchEvent(new Event("input"));
+    updateHints();
+    status(`${f.name} (${f.size.toLocaleString()}바이트)를 불러왔습니다. 파일은 이 브라우저 안에서만 읽었습니다.`, "ok");
+  }
   for (const btn of document.querySelectorAll("[data-load]")) {
     btn.addEventListener("click", () => {
       const inp = document.createElement("input");
       inp.type = "file";
-      inp.onchange = async () => {
-        const f = inp.files[0];
-        if (!f) return;
-        const buf = new Uint8Array(await f.arrayBuffer());
-        const target = btn.dataset.load;
-        let text;
-        try { text = C.utf8dec(buf); } catch (e) { text = null; }
-        if (target === "data" && (text === null || /[\x00-\x08\x0e-\x1f]/.test(text))) {
-          $("data").value = C.toB64(buf); $("data-enc").value = "base64";   // 바이너리 → base64로 표시
-        } else if (text === null) {
-          $(target).value = C.toB64(buf);                                     // DER 바이너리 키
-        } else {
-          $(target).value = text.trim();
-        }
-        updateHints();
-      };
+      inp.onchange = () => { if (inp.files[0]) loadFile(btn.dataset.load, inp.files[0]).catch((e) => status(e.message, "err")); };
       inp.click();
     });
   }
+  // 칸 위에 놓으면 그 칸으로, 그 밖에 놓으면 암호문(토큰) 칸으로. 브라우저가 파일을 열어 페이지를 떠나지 않게 막는다
+  const dropTarget = (e) => (e.target.closest && e.target.closest("#pem") ? "pem" : "data");
+  let dragDepth = 0;
+  const clearDrop = () => { dragDepth = 0; for (const id of ["data", "pem"]) $(id).classList.remove("drop"); };
+  window.addEventListener("dragenter", (e) => { if (![...(e.dataTransfer?.types || [])].includes("Files")) return; e.preventDefault(); dragDepth++; });
+  window.addEventListener("dragover", (e) => {
+    if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = "copy";
+    const t = dropTarget(e), visible = (id) => !$(id).closest(".hidden");
+    for (const id of ["data", "pem"]) $(id).classList.toggle("drop", id === (visible(t) ? t : "data"));
+  });
+  window.addEventListener("dragleave", () => { if (--dragDepth <= 0) clearDrop(); });
+  window.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const target = [...document.querySelectorAll("textarea.drop")].map((x) => x.id)[0] || dropTarget(e);
+    clearDrop();
+    const f = e.dataTransfer && e.dataTransfer.files[0];
+    if (f) loadFile(target, f).catch((err) => status(err.message, "err"));
+  });
 
   // ---------- 출력
   function batchLine(r) {
@@ -982,7 +1002,7 @@
       .map(([k, l]) => `${l}(${k}): ${fmt(c[k])}` + (k === "exp" && c[k] < now ? " · 지남" : k === "nbf" && c[k] > now ? " · 아직 아님" : ""));
   }
   async function runJwt(t) {
-    const j = C.jwsParse(t), alg = String(j.header.alg || ""), usePub = /^(RS|PS)/.test(alg);
+    const j = C.jwsParse(t), alg = String(j.header.alg || ""), usePub = /^(RS|PS|ES)/.test(alg);
     showDerived("JWT 헤더 · 시각", [`헤더: ${JSON.stringify(j.header)}`, ...claimTimes(j.claims)].join("\n"));
     const plain = j.claims !== null ? C.utf8(JSON.stringify(j.claims, null, 2)) : j.payload;
     if (alg === "none") return { plain, stamp: "unverified", msg: "alg none: 서명이 없는 토큰이라 누구나 만들 수 있습니다. 내용을 믿으면 안 됩니다." };

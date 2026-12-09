@@ -201,13 +201,18 @@ jwk = json.dumps({"kty": "RSA", "n": u(pn.n.to_bytes(256, "big")), "e": u(pn.e.t
 claims = {"sub": "user01", "name": "홍길동", "iat": 1767225600, "exp": 1798761600}
 
 
-def jws(alg, *, key=None, body=claims):
+def jws(alg, *, key=None, body=claims, ec_priv=None):
     h = u(json.dumps({"alg": alg, "typ": "JWT"}, separators=(",", ":")).encode())
     p = u(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode())
     si = (h + "." + p).encode()
     hm = {"256": hashes.SHA256(), "384": hashes.SHA384(), "512": hashes.SHA512()}[alg[2:]]
     if alg.startswith("HS"):
         sg = hmac.new(key, si, "sha" + alg[2:]).digest()
+    elif alg.startswith("ES"):
+        from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+        r_, s_ = decode_dss_signature(ec_priv.sign(si, ec.ECDSA(hm)))
+        n_ = (ec_priv.curve.key_size + 7) // 8
+        sg = r_.to_bytes(n_, "big") + s_.to_bytes(n_, "big")
     elif alg.startswith("RS"):
         sg = priv.sign(si, ap.PKCS1v15(), hm)
     else:
@@ -228,6 +233,53 @@ out["jwt"] = [
     dict(name="PS384 개인키", token=jws("PS384"), pub=pem),
     dict(name="PS512 인증서", token=jws("PS512"), pub=cert_pem),
 ]
+# ES256/384/512 (ECDSA): 키 형식별
+from cryptography.hazmat.primitives.asymmetric import ec
+
+
+def der_tlv(tag, body):
+    n = len(body)
+    ln = bytes([n]) if n < 128 else (bytes([0x81, n]) if n < 256 else bytes([0x82, n >> 8, n & 255]))
+    return bytes([tag]) + ln + body
+
+
+def ec_jwk(k):
+    nums, n_ = k.public_numbers(), (k.curve.key_size + 7) // 8
+    crv = {"secp256r1": "P-256", "secp384r1": "P-384", "secp521r1": "P-521"}[k.curve.name]
+    return json.dumps({"kty": "EC", "crv": crv, "x": u(nums.x.to_bytes(n_, "big")), "y": u(nums.y.to_bytes(n_, "big"))})
+
+
+def spki_pem(k):
+    return k.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+
+def pem_wrap(label, der):
+    b = base64.b64encode(der).decode()
+    return f"-----BEGIN {label}-----\n" + "\n".join(b[i:i + 64] for i in range(0, len(b), 64)) + f"\n-----END {label}-----\n"
+
+
+ec256, ec384, ec521, ec256b = (ec.generate_private_key(c) for c in (ec.SECP256R1(), ec.SECP384R1(), ec.SECP521R1(), ec.SECP256R1()))
+oid_p256 = bytes.fromhex("06082a8648ce3d030107")
+spki_alg = der_tlv(0x30, bytes.fromhex("06072a8648ce3d0201") + oid_p256)
+comp = ec256.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint)
+spki_compressed = pem_wrap("PUBLIC KEY", der_tlv(0x30, spki_alg + der_tlv(0x03, b"\x00" + comp)))
+d256 = ec256.private_numbers().private_value.to_bytes(32, "big")
+sec1_nopub = pem_wrap("EC PRIVATE KEY", der_tlv(0x30, bytes.fromhex("020101") + der_tlv(0x04, d256) + der_tlv(0xa0, oid_p256)))
+ec_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ec.example.com")])
+ec_cert = (x509.CertificateBuilder().subject_name(ec_name).issuer_name(ec_name).public_key(ec384.public_key()).serial_number(4343)
+           .not_valid_before(datetime.datetime(2026, 1, 1)).not_valid_after(datetime.datetime(2036, 1, 1)).sign(ec384, hashes.SHA384()))
+out["jwt"] += [
+    dict(name="ES256 공개키 PEM", token=jws("ES256", ec_priv=ec256), pub=spki_pem(ec256.public_key())),
+    dict(name="ES256 JWK", token=jws("ES256", ec_priv=ec256), pub=ec_jwk(ec256.public_key())),
+    dict(name="ES256 압축 공개키", token=jws("ES256", ec_priv=ec256), pub=spki_compressed),
+    dict(name="ES256 PKCS8 개인키", token=jws("ES256", ec_priv=ec256),
+         pub=ec256.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()),
+    dict(name="ES256 SEC1 공개점 없음", token=jws("ES256", ec_priv=ec256), pub=sec1_nopub),
+    dict(name="ES384 인증서", token=jws("ES384", ec_priv=ec384), pub=ec_cert.public_bytes(serialization.Encoding.PEM).decode()),
+    dict(name="ES512 SEC1 개인키", token=jws("ES512", ec_priv=ec521),
+         pub=ec521.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()).decode()),
+    dict(name="ES512 JWK", token=jws("ES512", ec_priv=ec521), pub=ec_jwk(ec521.public_key())),
+]
 for c in out["jwt"]:
     c["payload"] = payload_json.encode().hex()
 good = out["jwt"][3]["token"].split(".")
@@ -237,6 +289,15 @@ out["jwtBad"] = [
     dict(name="RS256 페이로드 변조", token=".".join([good[0], u(json.dumps(forged, ensure_ascii=False, separators=(",", ":")).encode()), good[2]]), pub=pub_pem),
     dict(name="alg none", token=u(b'{"alg":"none"}') + "." + good[1] + ".", secret="x"),
 ]
+es_good = jws("ES256", ec_priv=ec256).split(".")
+out["jwtBad"] += [
+    dict(name="ES256 다른 키", token=".".join(es_good), pub=spki_pem(ec256b.public_key())),
+    dict(name="ES256 페이로드 변조", token=".".join([es_good[0], u(json.dumps(forged, ensure_ascii=False, separators=(",", ":")).encode()), es_good[2]]),
+         pub=spki_pem(ec256.public_key())),
+    dict(name="ES256 곡선 불일치(P-384 키)", token=".".join(es_good), pub=spki_pem(ec384.public_key())),
+    dict(name="ES256 RSA 키", token=".".join(es_good), pub=pub_pem),
+]
+out["ecPrivPem"] = ec256.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
 pfx_pw = "pfx-test-1234"
 legacy = (serialization.PrivateFormat.PKCS12.encryption_builder().kdf_rounds(2048)
           .key_cert_algorithm(pkcs12.PBES.PBESv1SHA1And3KeyTripleDESCBC).hmac_hash(hashes.SHA1()).build(pfx_pw.encode()))

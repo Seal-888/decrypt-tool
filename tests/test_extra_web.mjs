@@ -93,6 +93,7 @@ for (const c of V.jwt) {
 for (const c of V.jwtBad) {
   await mustFail("jwt bad " + c.name, async () => C.jwsVerify(C.jwsParse(c.token), c.secret ? { key: C.utf8(c.secret) } : { pub: await C.loadPublicKey(c.pub) }));
 }
+await mustFail("ec key for rsa decrypt", () => C.loadPrivateKey(V.ecPrivPem));
 // PKCS#12(.pfx): 파일 열기로 넣으면 base64가 된다
 for (const c of V.pfx) {
   await guard("pfx " + c.name, async () => {

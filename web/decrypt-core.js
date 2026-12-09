@@ -899,7 +899,7 @@
     return parts.join(".");
   };
   const OID = {
-    rsa: "1.2.840.113549.1.1.1", pbes2: "1.2.840.113549.1.5.13", pbkdf2: "1.2.840.113549.1.5.12",
+    rsa: "1.2.840.113549.1.1.1", ecPublicKey: "1.2.840.10045.2.1", pbes2: "1.2.840.113549.1.5.13", pbkdf2: "1.2.840.113549.1.5.12",
     hmacSha1: "1.2.840.113549.2.7", hmacSha224: "1.2.840.113549.2.8", hmacSha256: "1.2.840.113549.2.9", hmacSha384: "1.2.840.113549.2.10", hmacSha512: "1.2.840.113549.2.11",
     aes128cbc: "2.16.840.1.101.3.4.1.2", aes192cbc: "2.16.840.1.101.3.4.1.22", aes256cbc: "2.16.840.1.101.3.4.1.42", desEde3cbc: "1.2.840.113549.3.7",
     seedCbc: "1.2.410.200004.1.4", seedCbcSha1: "1.2.410.200004.1.15",
@@ -909,7 +909,7 @@
     pbeSha3des: "1.2.840.113549.1.12.1.3", pbeSha2des: "1.2.840.113549.1.12.1.4",
   };
   function pemToDer(text) {
-    const t = text.trim();
+    const t = text.replace(/-----BEGIN EC PARAMETERS-----[\s\S]*?-----END EC PARAMETERS-----/g, "").trim();   // openssl ecparam -genkey 출력
     const m = t.match(/-----BEGIN ([A-Z ]+)-----([\s\S]*?)-----END \1-----/);
     if (m && /Proc-Type:\s*4,ENCRYPTED/i.test(m[2])) {   // 구형 OpenSSL 암호화 PEM
       const dek = m[2].match(/DEK-Info:\s*([A-Za-z0-9-]+)\s*,\s*([0-9A-Fa-f]+)/);
@@ -1173,8 +1173,14 @@
     if (wrongPass) throw wrongPass;
     fail("PKCS#12 파일에서 개인키를 찾지 못했습니다.");
   }
-  /** PEM/DER → { n, e, d, p, q, dp, dq, qi, k } (BigInt) */
+  /** PEM/DER → { n, e, d, p, q, dp, dq, qi, k } (BigInt). EC 개인키면 실패 */
   async function loadPrivateKey(text, passphrase = "") {
+    const k = await loadAnyPrivateKey(text, passphrase);
+    if (k.ec) fail(`${k.ec} EC 개인키입니다. RSA 복호화에는 RSA 개인키가 필요합니다.`);
+    return k;
+  }
+  /** RSA 개인키 또는 EC 개인키의 공개점 { ec, x, y } */
+  async function loadAnyPrivateKey(text, passphrase = "") {
     let { label, der, dek } = pemToDer(text);
     if (dek) {
       if (!passphrase) fail("암호로 보호된 개인키입니다(Proc-Type: 4,ENCRYPTED). 패스프레이즈를 입력하세요.");
@@ -1199,13 +1205,19 @@
       der = await decryptPkcs8(der, passphrase);
       label = "PRIVATE KEY";
     }
+    if (label === "EC PRIVATE KEY") return ecFromSec1(der, null);
     let seq = parseDer(der).children();
     // PKCS#8이면 안쪽 PKCS#1 꺼내기
     if (seq.length >= 3 && seq[1].tag === 0x30 && seq[2].tag === 0x04) {
-      const oid = oidStr(seq[1].children()[0].body);
-      if (oid !== OID.rsa) fail(`RSA 개인키가 아닙니다 (알고리즘 OID ${oid}).`);
+      const algP = seq[1].children(), oid = oidStr(algP[0].body);
+      if (oid === OID.ecPublicKey) {
+        const cOid = algP[1] && algP[1].tag === 0x06 ? oidStr(algP[1].body) : "";
+        return ecFromSec1(seq[2].body, EC_OID_CURVE[cOid] || fail(`지원하지 않는 EC 곡선입니다 (OID ${cOid || "없음"}).`));
+      }
+      if (oid !== OID.rsa) fail(`RSA·EC 개인키가 아닙니다 (알고리즘 OID ${oid}).`);
       seq = parseDer(seq[2].body).children();
     }
+    if (seq.length >= 2 && seq.length <= 4 && seq[0].tag === 0x02 && seq[0].body.length === 1 && seq[0].body[0] === 1 && seq[1].tag === 0x04) return ecFromSec1(der, null);   // 라벨 없는 SEC1 DER
     if (seq.length < 9) fail("RSA 개인키 구조를 읽을 수 없습니다.");
     const int = (n) => big(n.body);
     const [, n, e, d, p, q, dp, dq, qi] = seq.map(int);
@@ -1512,10 +1524,116 @@
   }
 
   // ============================================================ JWT (JWS): 내용 보기 · 서명 확인
+
+  // ============================================================ 타원곡선 (ECDSA 서명 확인 · P-256/384/521, 모두 a = -3)
+  const EC_CURVES = (() => {
+    const c = (name, bits, p, b, n, gx, gy) => ({ name, bits, len: Math.ceil(bits / 8), p: BigInt("0x" + p), b: BigInt("0x" + b), n: BigInt("0x" + n), gx: BigInt("0x" + gx), gy: BigInt("0x" + gy) });
+    return {
+      "P-256": c("P-256", 256, "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+        "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b", "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+        "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296", "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"),
+      "P-384": c("P-384", 384, "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
+        "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
+        "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
+        "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+        "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f"),
+      "P-521": c("P-521", 521, "1" + "f".repeat(130),
+        "0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00",
+        "01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409",
+        "00c6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66",
+        "011839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650"),
+    };
+  })();
+  const EC_OID_CURVE = { "1.2.840.10045.3.1.7": "P-256", "1.3.132.0.34": "P-384", "1.3.132.0.35": "P-521" };
+  const ES_CURVE = { ES256: "P-256", ES384: "P-384", ES512: "P-521" };
+  const ecMod = (a, m) => { a %= m; return a < 0n ? a + m : a; };
+  const ecInv = (a, m) => modpow(ecMod(a, m), m - 2n, m);   // m은 소수
+  const onCurve = (C, x, y) => x >= 0n && x < C.p && y >= 0n && y < C.p && ecMod(y * y - (x * x * x - 3n * x + C.b), C.p) === 0n;
+  // 야코비안 좌표 [X, Y, Z], 무한원점은 null
+  function ecDouble(C, P) {
+    if (!P || P[1] === 0n) return null;
+    const p = C.p, [X, Y, Z] = P;
+    const delta = Z * Z % p, gamma = Y * Y % p, beta = X * gamma % p;
+    const alpha = 3n * ecMod(X - delta, p) * (X + delta) % p;
+    const X3 = ecMod(alpha * alpha - 8n * beta, p);
+    const Z3 = ecMod((Y + Z) * (Y + Z) - gamma - delta, p);
+    const Y3 = ecMod(alpha * (4n * beta - X3) - 8n * gamma * gamma, p);
+    return [X3, Y3, Z3];
+  }
+  function ecAdd(C, P, Q) {
+    if (!P) return Q;
+    if (!Q) return P;
+    const p = C.p, [X1, Y1, Z1] = P, [X2, Y2, Z2] = Q;
+    const Z1Z1 = Z1 * Z1 % p, Z2Z2 = Z2 * Z2 % p;
+    const U1 = X1 * Z2Z2 % p, U2 = X2 * Z1Z1 % p, S1 = Y1 * Z2 % p * Z2Z2 % p, S2 = Y2 * Z1 % p * Z1Z1 % p;
+    const H = ecMod(U2 - U1, p), r = ecMod(2n * (S2 - S1), p);
+    if (H === 0n) return r === 0n ? ecDouble(C, P) : null;
+    const I = 4n * H * H % p, J = H * I % p, V = U1 * I % p;
+    const X3 = ecMod(r * r - J - 2n * V, p);
+    const Y3 = ecMod(r * (V - X3) - 2n * S1 * J, p);
+    const Z3 = ecMod(((Z1 + Z2) * (Z1 + Z2) - Z1Z1 - Z2Z2) * H, p);
+    return [X3, Y3, Z3];
+  }
+  /** a·P + b·Q (Shamir 트릭) → 아핀 [x, y] 또는 null */
+  function ecMulAdd(C, a, P, b, Q) {
+    const PQ = ecAdd(C, P, Q);
+    let R = null;
+    for (let i = Math.max(a.toString(2).length, b.toString(2).length) - 1; i >= 0; i--) {
+      R = ecDouble(C, R);
+      const ba = (a >> BigInt(i)) & 1n, bb = (b >> BigInt(i)) & 1n;
+      if (ba && bb) R = ecAdd(C, R, PQ); else if (ba) R = ecAdd(C, R, P); else if (bb) R = ecAdd(C, R, Q);
+    }
+    if (!R || R[2] === 0n) return null;
+    const zi = ecInv(R[2], C.p), zi2 = zi * zi % C.p;
+    return [R[0] * zi2 % C.p, R[1] * zi2 % C.p * zi % C.p];
+  }
+  /** 공개점 바이트(04‖X‖Y 또는 압축 02/03‖X) → { ec: 곡선 이름, x, y } */
+  function ecPoint(curve, bytes) {
+    const C = EC_CURVES[curve], L = C.len;
+    let x, y;
+    if (bytes[0] === 4 && bytes.length === 1 + 2 * L) { x = big(bytes.subarray(1, 1 + L)); y = big(bytes.subarray(1 + L)); }
+    else if ((bytes[0] === 2 || bytes[0] === 3) && bytes.length === 1 + L) {
+      x = big(bytes.subarray(1));
+      y = modpow(ecMod(x * x * x - 3n * x + C.b, C.p), (C.p + 1n) / 4n, C.p);   // p ≡ 3 (mod 4)
+      if (Number(y & 1n) !== (bytes[0] & 1)) y = C.p - y;
+    } else fail(`EC 공개점 형식을 읽을 수 없습니다 (${bytes.length}바이트).`);
+    if (!onCurve(C, x, y)) fail(`EC 공개키가 ${curve} 곡선 위의 점이 아닙니다.`);
+    return { ec: curve, x, y };
+  }
+  /** 개인키 스칼라 d → 공개점 */
+  function ecFromScalar(curve, d) {
+    const C = EC_CURVES[curve], P = ecMulAdd(C, d, [C.gx, C.gy, 1n], 0n, null);
+    if (!P) fail("EC 개인키 값이 올바르지 않습니다.");
+    return { ec: curve, x: P[0], y: P[1] };
+  }
+  /** SEC1 ECPrivateKey DER → 공개키. curve는 PKCS#8 바깥에서 받은 곡선(없으면 [0] 파라미터) */
+  function ecFromSec1(der, curve) {
+    const kids = parseDer(der).children();
+    let pubBits = null;
+    for (const k of kids.slice(2)) {
+      if (k.tag === 0xa0) { const o = oidStr(k.children()[0].body); curve = EC_OID_CURVE[o] || fail(`지원하지 않는 EC 곡선입니다 (OID ${o}).`); }
+      if (k.tag === 0xa1) pubBits = k.children()[0].body.subarray(1);
+    }
+    if (!curve) fail("EC 개인키에 곡선 정보가 없습니다.");
+    return pubBits ? ecPoint(curve, pubBits) : ecFromScalar(curve, big(kids[1].body));
+  }
+  /** ECDSA 확인. sig는 JWS 형식 r‖s */
+  async function ecdsaVerify(pub, hash, msg, sig) {
+    const C = EC_CURVES[pub.ec], L = C.len;
+    if (sig.length !== 2 * L) return false;
+    const r = big(sig.subarray(0, L)), s = big(sig.subarray(L));
+    if (r < 1n || r >= C.n || s < 1n || s >= C.n) return false;
+    const h = await digest(hash, msg), nBits = C.n.toString(2).length;
+    let e = big(h);
+    if (h.length * 8 > nBits) e >>= BigInt(h.length * 8 - nBits);
+    const w = ecInv(s, C.n), u1 = ecMod(e * w, C.n), u2 = r * w % C.n;
+    const R = ecMulAdd(C, u1, [C.gx, C.gy, 1n], u2, [pub.x, pub.y, 1n]);
+    return !!R && R[0] % C.n === r;
+  }
   const JWS_HASH = { 256: "SHA-256", 384: "SHA-384", 512: "SHA-512" };
   const DIGEST_INFO = { "SHA-256": "3031300d060960864801650304020105000420", "SHA-384": "3041300d060960864801650304020205000430",
     "SHA-512": "3051300d060960864801650304020305000440" };
-  const JWS_ALGS = ["HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512"];
+  const JWS_ALGS = ["HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"];
   /** JWT Compact(헤더.페이로드.서명) → { header, payload, claims(JSON이면), signingInput, sig } */
   function jwsParse(token) {
     const parts = token.replace(/\s+/g, "").split(".");
@@ -1528,7 +1646,7 @@
     try { claims = JSON.parse(utf8dec(payload)); } catch (e) { /* JSON이 아닌 페이로드 */ }
     return { header, payload, claims, signingInput: utf8(parts[0] + "." + parts[1]), sig: b64url(parts[2]) };
   }
-  /** 공개키 → { n, e } 또는 { oct: 바이트 }. PEM 공개키(SPKI·PKCS#1), 인증서, JWK(JSON), 개인키(PEM·PFX)를 받는다 */
+  /** 공개키 → { n, e } · { ec, x, y } · { oct: 바이트 }. PEM 공개키(SPKI·PKCS#1), 인증서, JWK(JSON), 개인키(PEM·PFX)를 받는다 */
   async function loadPublicKey(text, passphrase = "") {
     const t = text.trim();
     if (t.startsWith("{")) {
@@ -1537,14 +1655,23 @@
       if (j.keys && j.keys.length) j = j.keys[0];
       if (j.kty === "RSA" && j.n && j.e) return { n: big(b64url(j.n)), e: big(b64url(j.e)) };
       if (j.kty === "oct" && j.k) return { oct: b64url(j.k) };
-      fail(`지원하지 않는 JWK입니다 (kty ${j.kty}). RSA 또는 oct만 지원합니다.`);
+      if (j.kty === "EC" && EC_CURVES[j.crv] && j.x && j.y) {
+        const C = EC_CURVES[j.crv], x = big(b64url(j.x)), y = big(b64url(j.y));
+        if (!onCurve(C, x, y)) fail(`JWK의 EC 좌표가 ${j.crv} 곡선 위의 점이 아닙니다.`);
+        return { ec: j.crv, x, y };
+      }
+      fail(`지원하지 않는 JWK입니다 (kty ${j.kty}${j.crv ? ", crv " + j.crv : ""}). RSA, EC(P-256·P-384·P-521), oct만 지원합니다.`);
     }
     const { label, der } = pemToDer(t);
     const rsaPub = (seq) => { const [n, e] = seq.map((x) => big(x.body)); return { n, e }; };
     const spki = (node) => {
       const [alg, bits] = node.children();
-      const oid = oidStr(alg.children()[0].body);
-      if (oid !== OID.rsa) fail(`RSA 공개키가 아닙니다 (알고리즘 OID ${oid}). EC·EdDSA 서명 확인은 지원하지 않습니다.`);
+      const algP = alg.children(), oid = oidStr(algP[0].body);
+      if (oid === OID.ecPublicKey) {
+        const cOid = algP[1] && algP[1].tag === 0x06 ? oidStr(algP[1].body) : "";
+        return ecPoint(EC_OID_CURVE[cOid] || fail(`지원하지 않는 EC 곡선입니다 (OID ${cOid || "명시 파라미터"}).`), bits.body.subarray(1));
+      }
+      if (oid !== OID.rsa) fail(`RSA·EC 공개키가 아닙니다 (알고리즘 OID ${oid}). EdDSA 서명 확인은 지원하지 않습니다.`);
       return rsaPub(parseDer(bits.body.subarray(1)).children());
     };
     if (label === "PUBLIC KEY") return spki(parseDer(der));
@@ -1557,8 +1684,8 @@
       try { const tbs = parseDer(der).children()[0].children(); return spki(tbs[tbs[0].tag === 0xa0 ? 6 : 5]); } catch (e) { /* 다음 */ }
       try { return spki(parseDer(der)); } catch (e) { /* 다음 */ }
     }
-    const k = await loadPrivateKey(t, passphrase);
-    return { n: k.n, e: k.e };
+    const k = await loadAnyPrivateKey(t, passphrase);
+    return k.ec ? k : { n: k.n, e: k.e };
   }
   async function rsaVerify(pub, alg, msg, sig) {
     const modBits = pub.n.toString(2).length, k = Math.ceil(modBits / 8);
@@ -1596,6 +1723,12 @@
       const key = opts.key || (opts.pub && opts.pub.oct);
       if (!key) fail(`${alg} 서명을 확인하려면 비밀키가 필요합니다.`);
       if (!ctEq(hmacJs(JWS_HASH[alg.slice(2)], key, j.signingInput), j.sig)) fail(`${alg} 서명이 맞지 않습니다. 비밀키가 다르거나 토큰이 변조됐습니다.`);
+      return true;
+    }
+    if (alg.startsWith("ES")) {
+      if (!opts.pub || !opts.pub.ec) fail(`${alg} 서명을 확인하려면 EC 공개키(PEM·인증서·JWK)가 필요합니다.`);
+      if (opts.pub.ec !== ES_CURVE[alg]) fail(`${alg}에는 ${ES_CURVE[alg]} 곡선 키가 필요한데, 받은 키는 ${opts.pub.ec}입니다.`);
+      if (!(await ecdsaVerify(opts.pub, JWS_HASH[alg.slice(2)], j.signingInput, j.sig))) fail(`${alg} 서명이 맞지 않습니다. 공개키가 다르거나 토큰이 변조됐습니다.`);
       return true;
     }
     if (!opts.pub || !opts.pub.n) fail(`${alg} 서명을 확인하려면 RSA 공개키(PEM·인증서·JWK)가 필요합니다.`);

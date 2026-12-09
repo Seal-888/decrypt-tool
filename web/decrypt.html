@@ -79,6 +79,7 @@
   input:disabled { background: var(--stock); color: var(--muted); }
   input[type=checkbox] { width: auto; }
   textarea { resize: vertical; min-height: 96px; line-height: 1.6; }
+  textarea.drop { outline: 2px dashed var(--purple); outline-offset: 2px; border-color: var(--purple); }
   select.enc { width: 92px; flex: none; padding: 3px 8px; font: 500 12px var(--mono); color: var(--purple); }
   .hint { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .hint:empty { display: none; }
@@ -209,7 +210,7 @@
   <!-- 토큰 -->
   <section class="group" data-show="token">
     <h2>토큰 (JWT · JWE · Fernet)</h2>
-    <p class="note">아래 입력값의 '토큰' 칸에 토큰을 넣으세요. 점으로 구분된 3부분이면 JWT(서명), 5부분이면 JWE(암호화), gAAAAA…로 시작하면 Fernet으로 처리합니다. JWT는 키 없이도 내용을 보여주고, HS 계열은 비밀키, RS·PS 계열은 공개키·인증서·JWK를 넣으면 서명까지 확인합니다.</p>
+    <p class="note">아래 입력값의 '토큰' 칸에 토큰을 넣으세요. 점으로 구분된 3부분이면 JWT(서명), 5부분이면 JWE(암호화), gAAAAA…로 시작하면 Fernet으로 처리합니다. JWT는 키 없이도 내용을 보여주고, HS 계열은 비밀키, RS·PS·ES 계열은 공개키·인증서·JWK를 넣으면 서명까지 확인합니다.</p>
     <div class="field" id="f-tkey">
       <div class="fhead">
         <label for="tkey" id="tkey-label">키 (Fernet: base64url 44자 / JWE: 대칭키)</label>
@@ -310,10 +311,10 @@
     <div class="field">
       <div class="fhead">
         <label for="pem" id="pem-label">개인키 (PEM, base64/hex DER, PFX)</label>
-        <div class="ftools"><button class="btn sm" type="button" data-load="pem">파일 열기</button></div>
+        <div class="ftools"><button class="btn sm" type="button" data-load="pem" title="파일을 이 칸에 끌어다 놓아도 됩니다">파일 열기</button></div>
       </div>
       <textarea id="pem" class="mono" rows="5" spellcheck="false" autocomplete="off" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----"></textarea>
-      <div class="hint" id="pem-hint">PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2), 구형 암호화 PEM(Proc-Type: 4,ENCRYPTED), PKCS#12(.pfx·.p12), 공동·금융인증서 개인키 signPri.key(파일 열기) 지원</div>
+      <div class="hint" id="pem-hint">PKCS#1, PKCS#8, 암호화된 PKCS#8(PBES2), 구형 암호화 PEM(Proc-Type: 4,ENCRYPTED), PKCS#12(.pfx·.p12), 공동·금융인증서 개인키 signPri.key 지원. 파일은 버튼으로 열거나 이 칸에 끌어다 놓으면 됩니다</div>
     </div>
     <div class="grid">
       <div class="field" style="grid-column: span 2">
@@ -414,7 +415,7 @@
       <div class="fhead">
         <label for="data">암호문</label>
         <div class="ftools">
-          <button class="btn sm" type="button" data-load="data">파일 열기</button>
+          <button class="btn sm" type="button" data-load="data" title="파일을 페이지에 끌어다 놓아도 됩니다">파일 열기</button>
           <select class="enc" id="data-enc" aria-label="암호문 인코딩"></select>
         </div>
       </div>
@@ -527,7 +528,7 @@
         <tr><td>비밀번호</td><td>OpenSSL enc · CryptoJS의 Salted__ 형식 자동 인식. KDF: EVP_BytesToKey(MD5/SHA), PBKDF2(SHA-1/256/384/512), scrypt. IV를 비우면 KDF 출력에서 유도</td></tr>
         <tr><td>IV·태그 위치</td><td>IV가 암호문 앞에 붙은 형식(IV‖암호문), AEAD 태그가 끝 또는 IV 바로 뒤에 붙은 형식, 솔트‖IV‖암호문 형식</td></tr>
         <tr><td>일괄 처리</td><td>한 줄에 암호문 하나씩 넣으면 줄마다 복호화합니다. 실패한 줄은 #ERROR로 표시합니다. CSV 열 처리는 CLI(--csv-column)에서 지원합니다.</td></tr>
-        <tr><td>JWT</td><td>헤더·클레임(발급·만료 시각) 보기, 서명 확인: HS256/384/512(비밀키), RS256/384/512·PS256/384/512(공개키 PEM·인증서·JWK·개인키). ES·EdDSA는 내용만 표시</td></tr>
+        <tr><td>JWT</td><td>헤더·클레임(발급·만료 시각) 보기, 서명 확인: HS256/384/512(비밀키), RS256/384/512·PS256/384/512(RSA 공개키), ES256/384/512(EC P-256·P-384·P-521 공개키). 키는 PEM 공개키·인증서·JWK·개인키 모두 가능. EdDSA는 내용만 표시</td></tr>
         <tr><td>토큰</td><td>Fernet, JWE Compact(alg: RSA-OAEP·RSA-OAEP-256·RSA1_5·dir·A128/192/256KW, enc: A128/192/256GCM·A128CBC-HS256·A192CBC-HS384·A256CBC-HS512, zip=DEF)</td></tr>
         <tr><td>키 유도</td><td>키 = MD5·SHA-1·SHA-256·SHA-384·SHA-512(입력값). 해시가 키보다 길면 알고리즘이 받는 가장 긴 길이만큼 앞부분을 씁니다</td></tr>
         <tr><td>HMAC</td><td>암호문 끝에 붙은 HMAC(Encrypt-then-MAC)을 복호화 전에 검증합니다</td></tr>
@@ -1442,7 +1443,7 @@
     return parts.join(".");
   };
   const OID = {
-    rsa: "1.2.840.113549.1.1.1", pbes2: "1.2.840.113549.1.5.13", pbkdf2: "1.2.840.113549.1.5.12",
+    rsa: "1.2.840.113549.1.1.1", ecPublicKey: "1.2.840.10045.2.1", pbes2: "1.2.840.113549.1.5.13", pbkdf2: "1.2.840.113549.1.5.12",
     hmacSha1: "1.2.840.113549.2.7", hmacSha224: "1.2.840.113549.2.8", hmacSha256: "1.2.840.113549.2.9", hmacSha384: "1.2.840.113549.2.10", hmacSha512: "1.2.840.113549.2.11",
     aes128cbc: "2.16.840.1.101.3.4.1.2", aes192cbc: "2.16.840.1.101.3.4.1.22", aes256cbc: "2.16.840.1.101.3.4.1.42", desEde3cbc: "1.2.840.113549.3.7",
     seedCbc: "1.2.410.200004.1.4", seedCbcSha1: "1.2.410.200004.1.15",
@@ -1452,7 +1453,7 @@
     pbeSha3des: "1.2.840.113549.1.12.1.3", pbeSha2des: "1.2.840.113549.1.12.1.4",
   };
   function pemToDer(text) {
-    const t = text.trim();
+    const t = text.replace(/-----BEGIN EC PARAMETERS-----[\s\S]*?-----END EC PARAMETERS-----/g, "").trim();   // openssl ecparam -genkey 출력
     const m = t.match(/-----BEGIN ([A-Z ]+)-----([\s\S]*?)-----END \1-----/);
     if (m && /Proc-Type:\s*4,ENCRYPTED/i.test(m[2])) {   // 구형 OpenSSL 암호화 PEM
       const dek = m[2].match(/DEK-Info:\s*([A-Za-z0-9-]+)\s*,\s*([0-9A-Fa-f]+)/);
@@ -1716,8 +1717,14 @@
     if (wrongPass) throw wrongPass;
     fail("PKCS#12 파일에서 개인키를 찾지 못했습니다.");
   }
-  /** PEM/DER → { n, e, d, p, q, dp, dq, qi, k } (BigInt) */
+  /** PEM/DER → { n, e, d, p, q, dp, dq, qi, k } (BigInt). EC 개인키면 실패 */
   async function loadPrivateKey(text, passphrase = "") {
+    const k = await loadAnyPrivateKey(text, passphrase);
+    if (k.ec) fail(`${k.ec} EC 개인키입니다. RSA 복호화에는 RSA 개인키가 필요합니다.`);
+    return k;
+  }
+  /** RSA 개인키 또는 EC 개인키의 공개점 { ec, x, y } */
+  async function loadAnyPrivateKey(text, passphrase = "") {
     let { label, der, dek } = pemToDer(text);
     if (dek) {
       if (!passphrase) fail("암호로 보호된 개인키입니다(Proc-Type: 4,ENCRYPTED). 패스프레이즈를 입력하세요.");
@@ -1742,13 +1749,19 @@
       der = await decryptPkcs8(der, passphrase);
       label = "PRIVATE KEY";
     }
+    if (label === "EC PRIVATE KEY") return ecFromSec1(der, null);
     let seq = parseDer(der).children();
     // PKCS#8이면 안쪽 PKCS#1 꺼내기
     if (seq.length >= 3 && seq[1].tag === 0x30 && seq[2].tag === 0x04) {
-      const oid = oidStr(seq[1].children()[0].body);
-      if (oid !== OID.rsa) fail(`RSA 개인키가 아닙니다 (알고리즘 OID ${oid}).`);
+      const algP = seq[1].children(), oid = oidStr(algP[0].body);
+      if (oid === OID.ecPublicKey) {
+        const cOid = algP[1] && algP[1].tag === 0x06 ? oidStr(algP[1].body) : "";
+        return ecFromSec1(seq[2].body, EC_OID_CURVE[cOid] || fail(`지원하지 않는 EC 곡선입니다 (OID ${cOid || "없음"}).`));
+      }
+      if (oid !== OID.rsa) fail(`RSA·EC 개인키가 아닙니다 (알고리즘 OID ${oid}).`);
       seq = parseDer(seq[2].body).children();
     }
+    if (seq.length >= 2 && seq.length <= 4 && seq[0].tag === 0x02 && seq[0].body.length === 1 && seq[0].body[0] === 1 && seq[1].tag === 0x04) return ecFromSec1(der, null);   // 라벨 없는 SEC1 DER
     if (seq.length < 9) fail("RSA 개인키 구조를 읽을 수 없습니다.");
     const int = (n) => big(n.body);
     const [, n, e, d, p, q, dp, dq, qi] = seq.map(int);
@@ -2055,10 +2068,116 @@
   }
 
   // ============================================================ JWT (JWS): 내용 보기 · 서명 확인
+
+  // ============================================================ 타원곡선 (ECDSA 서명 확인 · P-256/384/521, 모두 a = -3)
+  const EC_CURVES = (() => {
+    const c = (name, bits, p, b, n, gx, gy) => ({ name, bits, len: Math.ceil(bits / 8), p: BigInt("0x" + p), b: BigInt("0x" + b), n: BigInt("0x" + n), gx: BigInt("0x" + gx), gy: BigInt("0x" + gy) });
+    return {
+      "P-256": c("P-256", 256, "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+        "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b", "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+        "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296", "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"),
+      "P-384": c("P-384", 384, "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
+        "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
+        "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
+        "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+        "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f"),
+      "P-521": c("P-521", 521, "1" + "f".repeat(130),
+        "0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00",
+        "01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409",
+        "00c6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66",
+        "011839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650"),
+    };
+  })();
+  const EC_OID_CURVE = { "1.2.840.10045.3.1.7": "P-256", "1.3.132.0.34": "P-384", "1.3.132.0.35": "P-521" };
+  const ES_CURVE = { ES256: "P-256", ES384: "P-384", ES512: "P-521" };
+  const ecMod = (a, m) => { a %= m; return a < 0n ? a + m : a; };
+  const ecInv = (a, m) => modpow(ecMod(a, m), m - 2n, m);   // m은 소수
+  const onCurve = (C, x, y) => x >= 0n && x < C.p && y >= 0n && y < C.p && ecMod(y * y - (x * x * x - 3n * x + C.b), C.p) === 0n;
+  // 야코비안 좌표 [X, Y, Z], 무한원점은 null
+  function ecDouble(C, P) {
+    if (!P || P[1] === 0n) return null;
+    const p = C.p, [X, Y, Z] = P;
+    const delta = Z * Z % p, gamma = Y * Y % p, beta = X * gamma % p;
+    const alpha = 3n * ecMod(X - delta, p) * (X + delta) % p;
+    const X3 = ecMod(alpha * alpha - 8n * beta, p);
+    const Z3 = ecMod((Y + Z) * (Y + Z) - gamma - delta, p);
+    const Y3 = ecMod(alpha * (4n * beta - X3) - 8n * gamma * gamma, p);
+    return [X3, Y3, Z3];
+  }
+  function ecAdd(C, P, Q) {
+    if (!P) return Q;
+    if (!Q) return P;
+    const p = C.p, [X1, Y1, Z1] = P, [X2, Y2, Z2] = Q;
+    const Z1Z1 = Z1 * Z1 % p, Z2Z2 = Z2 * Z2 % p;
+    const U1 = X1 * Z2Z2 % p, U2 = X2 * Z1Z1 % p, S1 = Y1 * Z2 % p * Z2Z2 % p, S2 = Y2 * Z1 % p * Z1Z1 % p;
+    const H = ecMod(U2 - U1, p), r = ecMod(2n * (S2 - S1), p);
+    if (H === 0n) return r === 0n ? ecDouble(C, P) : null;
+    const I = 4n * H * H % p, J = H * I % p, V = U1 * I % p;
+    const X3 = ecMod(r * r - J - 2n * V, p);
+    const Y3 = ecMod(r * (V - X3) - 2n * S1 * J, p);
+    const Z3 = ecMod(((Z1 + Z2) * (Z1 + Z2) - Z1Z1 - Z2Z2) * H, p);
+    return [X3, Y3, Z3];
+  }
+  /** a·P + b·Q (Shamir 트릭) → 아핀 [x, y] 또는 null */
+  function ecMulAdd(C, a, P, b, Q) {
+    const PQ = ecAdd(C, P, Q);
+    let R = null;
+    for (let i = Math.max(a.toString(2).length, b.toString(2).length) - 1; i >= 0; i--) {
+      R = ecDouble(C, R);
+      const ba = (a >> BigInt(i)) & 1n, bb = (b >> BigInt(i)) & 1n;
+      if (ba && bb) R = ecAdd(C, R, PQ); else if (ba) R = ecAdd(C, R, P); else if (bb) R = ecAdd(C, R, Q);
+    }
+    if (!R || R[2] === 0n) return null;
+    const zi = ecInv(R[2], C.p), zi2 = zi * zi % C.p;
+    return [R[0] * zi2 % C.p, R[1] * zi2 % C.p * zi % C.p];
+  }
+  /** 공개점 바이트(04‖X‖Y 또는 압축 02/03‖X) → { ec: 곡선 이름, x, y } */
+  function ecPoint(curve, bytes) {
+    const C = EC_CURVES[curve], L = C.len;
+    let x, y;
+    if (bytes[0] === 4 && bytes.length === 1 + 2 * L) { x = big(bytes.subarray(1, 1 + L)); y = big(bytes.subarray(1 + L)); }
+    else if ((bytes[0] === 2 || bytes[0] === 3) && bytes.length === 1 + L) {
+      x = big(bytes.subarray(1));
+      y = modpow(ecMod(x * x * x - 3n * x + C.b, C.p), (C.p + 1n) / 4n, C.p);   // p ≡ 3 (mod 4)
+      if (Number(y & 1n) !== (bytes[0] & 1)) y = C.p - y;
+    } else fail(`EC 공개점 형식을 읽을 수 없습니다 (${bytes.length}바이트).`);
+    if (!onCurve(C, x, y)) fail(`EC 공개키가 ${curve} 곡선 위의 점이 아닙니다.`);
+    return { ec: curve, x, y };
+  }
+  /** 개인키 스칼라 d → 공개점 */
+  function ecFromScalar(curve, d) {
+    const C = EC_CURVES[curve], P = ecMulAdd(C, d, [C.gx, C.gy, 1n], 0n, null);
+    if (!P) fail("EC 개인키 값이 올바르지 않습니다.");
+    return { ec: curve, x: P[0], y: P[1] };
+  }
+  /** SEC1 ECPrivateKey DER → 공개키. curve는 PKCS#8 바깥에서 받은 곡선(없으면 [0] 파라미터) */
+  function ecFromSec1(der, curve) {
+    const kids = parseDer(der).children();
+    let pubBits = null;
+    for (const k of kids.slice(2)) {
+      if (k.tag === 0xa0) { const o = oidStr(k.children()[0].body); curve = EC_OID_CURVE[o] || fail(`지원하지 않는 EC 곡선입니다 (OID ${o}).`); }
+      if (k.tag === 0xa1) pubBits = k.children()[0].body.subarray(1);
+    }
+    if (!curve) fail("EC 개인키에 곡선 정보가 없습니다.");
+    return pubBits ? ecPoint(curve, pubBits) : ecFromScalar(curve, big(kids[1].body));
+  }
+  /** ECDSA 확인. sig는 JWS 형식 r‖s */
+  async function ecdsaVerify(pub, hash, msg, sig) {
+    const C = EC_CURVES[pub.ec], L = C.len;
+    if (sig.length !== 2 * L) return false;
+    const r = big(sig.subarray(0, L)), s = big(sig.subarray(L));
+    if (r < 1n || r >= C.n || s < 1n || s >= C.n) return false;
+    const h = await digest(hash, msg), nBits = C.n.toString(2).length;
+    let e = big(h);
+    if (h.length * 8 > nBits) e >>= BigInt(h.length * 8 - nBits);
+    const w = ecInv(s, C.n), u1 = ecMod(e * w, C.n), u2 = r * w % C.n;
+    const R = ecMulAdd(C, u1, [C.gx, C.gy, 1n], u2, [pub.x, pub.y, 1n]);
+    return !!R && R[0] % C.n === r;
+  }
   const JWS_HASH = { 256: "SHA-256", 384: "SHA-384", 512: "SHA-512" };
   const DIGEST_INFO = { "SHA-256": "3031300d060960864801650304020105000420", "SHA-384": "3041300d060960864801650304020205000430",
     "SHA-512": "3051300d060960864801650304020305000440" };
-  const JWS_ALGS = ["HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512"];
+  const JWS_ALGS = ["HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"];
   /** JWT Compact(헤더.페이로드.서명) → { header, payload, claims(JSON이면), signingInput, sig } */
   function jwsParse(token) {
     const parts = token.replace(/\s+/g, "").split(".");
@@ -2071,7 +2190,7 @@
     try { claims = JSON.parse(utf8dec(payload)); } catch (e) { /* JSON이 아닌 페이로드 */ }
     return { header, payload, claims, signingInput: utf8(parts[0] + "." + parts[1]), sig: b64url(parts[2]) };
   }
-  /** 공개키 → { n, e } 또는 { oct: 바이트 }. PEM 공개키(SPKI·PKCS#1), 인증서, JWK(JSON), 개인키(PEM·PFX)를 받는다 */
+  /** 공개키 → { n, e } · { ec, x, y } · { oct: 바이트 }. PEM 공개키(SPKI·PKCS#1), 인증서, JWK(JSON), 개인키(PEM·PFX)를 받는다 */
   async function loadPublicKey(text, passphrase = "") {
     const t = text.trim();
     if (t.startsWith("{")) {
@@ -2080,14 +2199,23 @@
       if (j.keys && j.keys.length) j = j.keys[0];
       if (j.kty === "RSA" && j.n && j.e) return { n: big(b64url(j.n)), e: big(b64url(j.e)) };
       if (j.kty === "oct" && j.k) return { oct: b64url(j.k) };
-      fail(`지원하지 않는 JWK입니다 (kty ${j.kty}). RSA 또는 oct만 지원합니다.`);
+      if (j.kty === "EC" && EC_CURVES[j.crv] && j.x && j.y) {
+        const C = EC_CURVES[j.crv], x = big(b64url(j.x)), y = big(b64url(j.y));
+        if (!onCurve(C, x, y)) fail(`JWK의 EC 좌표가 ${j.crv} 곡선 위의 점이 아닙니다.`);
+        return { ec: j.crv, x, y };
+      }
+      fail(`지원하지 않는 JWK입니다 (kty ${j.kty}${j.crv ? ", crv " + j.crv : ""}). RSA, EC(P-256·P-384·P-521), oct만 지원합니다.`);
     }
     const { label, der } = pemToDer(t);
     const rsaPub = (seq) => { const [n, e] = seq.map((x) => big(x.body)); return { n, e }; };
     const spki = (node) => {
       const [alg, bits] = node.children();
-      const oid = oidStr(alg.children()[0].body);
-      if (oid !== OID.rsa) fail(`RSA 공개키가 아닙니다 (알고리즘 OID ${oid}). EC·EdDSA 서명 확인은 지원하지 않습니다.`);
+      const algP = alg.children(), oid = oidStr(algP[0].body);
+      if (oid === OID.ecPublicKey) {
+        const cOid = algP[1] && algP[1].tag === 0x06 ? oidStr(algP[1].body) : "";
+        return ecPoint(EC_OID_CURVE[cOid] || fail(`지원하지 않는 EC 곡선입니다 (OID ${cOid || "명시 파라미터"}).`), bits.body.subarray(1));
+      }
+      if (oid !== OID.rsa) fail(`RSA·EC 공개키가 아닙니다 (알고리즘 OID ${oid}). EdDSA 서명 확인은 지원하지 않습니다.`);
       return rsaPub(parseDer(bits.body.subarray(1)).children());
     };
     if (label === "PUBLIC KEY") return spki(parseDer(der));
@@ -2100,8 +2228,8 @@
       try { const tbs = parseDer(der).children()[0].children(); return spki(tbs[tbs[0].tag === 0xa0 ? 6 : 5]); } catch (e) { /* 다음 */ }
       try { return spki(parseDer(der)); } catch (e) { /* 다음 */ }
     }
-    const k = await loadPrivateKey(t, passphrase);
-    return { n: k.n, e: k.e };
+    const k = await loadAnyPrivateKey(t, passphrase);
+    return k.ec ? k : { n: k.n, e: k.e };
   }
   async function rsaVerify(pub, alg, msg, sig) {
     const modBits = pub.n.toString(2).length, k = Math.ceil(modBits / 8);
@@ -2139,6 +2267,12 @@
       const key = opts.key || (opts.pub && opts.pub.oct);
       if (!key) fail(`${alg} 서명을 확인하려면 비밀키가 필요합니다.`);
       if (!ctEq(hmacJs(JWS_HASH[alg.slice(2)], key, j.signingInput), j.sig)) fail(`${alg} 서명이 맞지 않습니다. 비밀키가 다르거나 토큰이 변조됐습니다.`);
+      return true;
+    }
+    if (alg.startsWith("ES")) {
+      if (!opts.pub || !opts.pub.ec) fail(`${alg} 서명을 확인하려면 EC 공개키(PEM·인증서·JWK)가 필요합니다.`);
+      if (opts.pub.ec !== ES_CURVE[alg]) fail(`${alg}에는 ${ES_CURVE[alg]} 곡선 키가 필요한데, 받은 키는 ${opts.pub.ec}입니다.`);
+      if (!(await ecdsaVerify(opts.pub, JWS_HASH[alg.slice(2)], j.signingInput, j.sig))) fail(`${alg} 서명이 맞지 않습니다. 공개키가 다르거나 토큰이 변조됐습니다.`);
       return true;
     }
     if (!opts.pub || !opts.pub.n) fail(`${alg} 서명을 확인하려면 RSA 공개키(PEM·인증서·JWK)가 필요합니다.`);
@@ -2424,7 +2558,7 @@
     $("run").textContent = tab === "auto" ? "자동 탐색" : "복호화";
     document.querySelector('label[for="data"]').textContent = tab === "token" ? "토큰" : "암호문";
     $("f-hmac").classList.toggle("hidden", !["sym", "hybrid"].includes(tab) || !$("usehmac").checked);
-    if (tab === "token") tokenUi(); else rsaLabels(false);
+    if (tab === "token") tokenUi(); else rsaLabels(false);   // false = 개인키
     $("f-reckey").classList.toggle("hidden", !["sym", "hybrid", "password", "token"].includes(tab) || !$("reckey").value || state.reckeyTab !== tab);
     refresh();
   }
@@ -2505,9 +2639,9 @@
   $("usehmac").addEventListener("change", () => $("f-hmac").classList.toggle("hidden", !$("usehmac").checked));
   $("keyhash").addEventListener("change", () => { $("f-khlen").classList.toggle("hidden", !val("keyhash")); updateHints(); });
   $("khlen").addEventListener("input", updateHints);
-  // RSA 키 칸: JWT RS·PS 서명 확인일 때는 공개키 칸으로
+  // RSA 키 칸: JWT RS·PS·ES 서명 확인일 때는 공개키 칸으로 (pub: false | "RSA" | "EC")
   function rsaLabels(pub) {
-    $("p-rsa-h").textContent = pub ? "RSA 공개키" : "RSA 개인키";
+    $("p-rsa-h").textContent = pub ? `${pub} 공개키` : "RSA 개인키";
     $("pem-label").textContent = pub ? "공개키 (PEM 공개키 · 인증서 · JWK, 또는 개인키)" : "개인키 (PEM, base64/hex DER, PFX)";
     $("pem").placeholder = pub ? "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----" : "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----";
   }
@@ -2524,7 +2658,7 @@
       jws = true;
       try {
         const h = C.jwsParse(t).header, alg = String(h.alg);
-        pub = /^(RS|PS)/.test(alg);
+        pub = /^(RS|PS)/.test(alg) ? "RSA" : /^ES/.test(alg) ? "EC" : false;
         info = `JWT · alg ${alg}` + (h.kid ? ` · kid ${h.kid}` : "") + (alg === "none" ? " · 서명 없음" : " · 키를 넣으면 서명까지 확인합니다");
       } catch (e) { info = e.message; }
     } else if (t) info = /^gAAAAA/.test(t) ? "Fernet 토큰" : "Fernet 토큰으로 처리합니다";
@@ -2623,30 +2757,49 @@
     $("key-eye").textContent = show ? "숨기기" : "보기";
   });
 
-  // ---------- 파일 열기
+  // ---------- 파일 열기 · 끌어다 놓기 (파일은 브라우저 안에서만 읽음)
+  async function loadFile(target, f) {
+    const buf = new Uint8Array(await f.arrayBuffer());
+    let text;
+    try { text = C.utf8dec(buf); } catch (e) { text = null; }
+    if (target === "data" && (text === null || /[\x00-\x08\x0e-\x1f]/.test(text))) {
+      $("data").value = C.toB64(buf); $("data-enc").value = "base64";   // 바이너리 → base64로 표시
+    } else if (text === null) {
+      $(target).value = C.toB64(buf);                                     // DER 바이너리 키
+    } else {
+      $(target).value = text.trim();
+    }
+    $(target).dispatchEvent(new Event("input"));
+    updateHints();
+    status(`${f.name} (${f.size.toLocaleString()}바이트)를 불러왔습니다. 파일은 이 브라우저 안에서만 읽었습니다.`, "ok");
+  }
   for (const btn of document.querySelectorAll("[data-load]")) {
     btn.addEventListener("click", () => {
       const inp = document.createElement("input");
       inp.type = "file";
-      inp.onchange = async () => {
-        const f = inp.files[0];
-        if (!f) return;
-        const buf = new Uint8Array(await f.arrayBuffer());
-        const target = btn.dataset.load;
-        let text;
-        try { text = C.utf8dec(buf); } catch (e) { text = null; }
-        if (target === "data" && (text === null || /[\x00-\x08\x0e-\x1f]/.test(text))) {
-          $("data").value = C.toB64(buf); $("data-enc").value = "base64";   // 바이너리 → base64로 표시
-        } else if (text === null) {
-          $(target).value = C.toB64(buf);                                     // DER 바이너리 키
-        } else {
-          $(target).value = text.trim();
-        }
-        updateHints();
-      };
+      inp.onchange = () => { if (inp.files[0]) loadFile(btn.dataset.load, inp.files[0]).catch((e) => status(e.message, "err")); };
       inp.click();
     });
   }
+  // 칸 위에 놓으면 그 칸으로, 그 밖에 놓으면 암호문(토큰) 칸으로. 브라우저가 파일을 열어 페이지를 떠나지 않게 막는다
+  const dropTarget = (e) => (e.target.closest && e.target.closest("#pem") ? "pem" : "data");
+  let dragDepth = 0;
+  const clearDrop = () => { dragDepth = 0; for (const id of ["data", "pem"]) $(id).classList.remove("drop"); };
+  window.addEventListener("dragenter", (e) => { if (![...(e.dataTransfer?.types || [])].includes("Files")) return; e.preventDefault(); dragDepth++; });
+  window.addEventListener("dragover", (e) => {
+    if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = "copy";
+    const t = dropTarget(e), visible = (id) => !$(id).closest(".hidden");
+    for (const id of ["data", "pem"]) $(id).classList.toggle("drop", id === (visible(t) ? t : "data"));
+  });
+  window.addEventListener("dragleave", () => { if (--dragDepth <= 0) clearDrop(); });
+  window.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const target = [...document.querySelectorAll("textarea.drop")].map((x) => x.id)[0] || dropTarget(e);
+    clearDrop();
+    const f = e.dataTransfer && e.dataTransfer.files[0];
+    if (f) loadFile(target, f).catch((err) => status(err.message, "err"));
+  });
 
   // ---------- 출력
   function batchLine(r) {
@@ -2830,7 +2983,7 @@
       .map(([k, l]) => `${l}(${k}): ${fmt(c[k])}` + (k === "exp" && c[k] < now ? " · 지남" : k === "nbf" && c[k] > now ? " · 아직 아님" : ""));
   }
   async function runJwt(t) {
-    const j = C.jwsParse(t), alg = String(j.header.alg || ""), usePub = /^(RS|PS)/.test(alg);
+    const j = C.jwsParse(t), alg = String(j.header.alg || ""), usePub = /^(RS|PS|ES)/.test(alg);
     showDerived("JWT 헤더 · 시각", [`헤더: ${JSON.stringify(j.header)}`, ...claimTimes(j.claims)].join("\n"));
     const plain = j.claims !== null ? C.utf8(JSON.stringify(j.claims, null, 2)) : j.payload;
     if (alg === "none") return { plain, stamp: "unverified", msg: "alg none: 서명이 없는 토큰이라 누구나 만들 수 있습니다. 내용을 믿으면 안 됩니다." };
