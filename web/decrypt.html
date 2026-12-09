@@ -242,7 +242,7 @@
       <input id="asec" class="mono" type="password" spellcheck="false" autocomplete="off">
       <div class="hint" id="asec-hint">auto는 hex · base64 · utf8 해석을 모두 시도합니다.</div>
       <div class="opts" id="f-akh">
-        <label class="chk"><input type="checkbox" id="akh" checked> 키를 해시해서 쓰는 방식도 시도 (MD5·SHA-1·SHA-256·SHA-512(문자열))</label>
+        <label class="chk" id="akh-row"><input type="checkbox" id="akh" checked> 키를 해시해서 쓰는 방식도 시도 (MD5·SHA-1·SHA-256·SHA-512(문자열))</label>
       </div>
     </div>
     <div class="field hidden" id="f-asalt">
@@ -2552,6 +2552,7 @@
       $("asec-enc").value = pw ? "utf8" : "auto";
       $("asec-hint").textContent = pw ? "EVP_BytesToKey(MD5·SHA-1·SHA-256)와 PBKDF2(SHA-1·SHA-256·SHA-512, 1000·10000회) 조합을 시도합니다." : "auto는 hex · base64 · utf8 해석을 모두 시도합니다.";
       $("f-asalt").classList.toggle("hidden", !pw);
+      $("akh-row").classList.toggle("hidden", pw);   // 키 해시는 대칭키 모드에서만
     });
   }
   $("asec-eye").addEventListener("click", () => {
