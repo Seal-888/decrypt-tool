@@ -309,6 +309,27 @@ out["pfx"] = [
 ]
 out["certPem"], out["pubPem"], out["jwk"] = cert_pem, pub_pem, jwk
 
+# 패딩 오류 진단: (키, IV, 암호문, 기대 문구)
+dk, div = bytes(range(32)), bytes(range(16, 32))
+text = "패딩 오류 진단용 평문입니다. Padding diagnosis sample text.".encode()
+
+
+def cbc(pt, key=dk, iv=div):
+    e = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+    return e.update(pt) + e.finalize()
+
+
+p7 = padding.PKCS7(128).padder()
+padded = p7.update(text) + p7.finalize()
+zero_padded = text + b"\x00" * (-len(text) % 16 or 16)
+exact = text[:48]
+out["ivWarn"] = dict(key=dk.hex(), iv=bytes(16).hex(), data=cbc(padded).hex(), good_iv=div.hex())
+out["padDiag"] = [
+    dict(name="zero 패딩", key=dk.hex(), iv=div.hex(), data=cbc(zero_padded).hex(), expect="'zero'"),
+    dict(name="패딩 없음", key=dk.hex(), iv=div.hex(), data=cbc(exact).hex(), expect="'none'"),
+    dict(name="키 틀림", key=bytes(32).hex(), iv=div.hex(), data=cbc(padded).hex(), expect="키가 틀렸거나"),
+]
+
 json.dump(out, open(os.path.join(HERE, "vectors_extra.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 print(f"fernet {len(out['fernet'])}, jwe {len(out['jwe'])}, hmac {len(out['hmac'])}, keyHash {len(kh)}, "
       f"compress {len(out['compress'])}, format {len(samples)}, npki 2 → vectors_extra.json")

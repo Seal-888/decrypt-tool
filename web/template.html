@@ -507,6 +507,12 @@
       <button class="btn" type="button" id="download">파일로 저장</button>
       <button class="btn" type="button" id="unzip">압축 해제</button>
     </div>
+    <div class="field" id="f-cli" data-show="sym rsa hybrid password">
+      <div class="fhead"><label for="clicmd">같은 설정의 CLI 명령</label>
+        <div class="ftools"><button class="btn sm" type="button" id="clicopy">명령 복사</button></div></div>
+      <textarea id="clicmd" class="mono" readonly rows="3" spellcheck="false"></textarea>
+      <div class="hint">키와 비밀번호는 실행할 때 프롬프트로 묻습니다. "&lt;IV&gt;" 같은 자리표시자는 실제 값이나 @파일로 바꾸세요.</div>
+    </div>
     <div class="field hidden" id="f-reckey">
       <label for="reckey" id="reckey-label">복원된 대칭키 (hex)</label>
       <textarea id="reckey" class="mono" readonly rows="3"></textarea>
@@ -820,6 +826,72 @@
     if (f) loadFile(target, f).catch((err) => status(err.message, "err"));
   });
 
+  // ---------- 현재 설정과 같은 CLI 명령 (값 대신 자리표시자)
+  function cliCommand() {
+    const t = state.tab;
+    if (!["sym", "rsa", "hybrid", "password"].includes(t)) return "";
+    const c = ["python", "cli/decrypt.py", t];
+    const add = (...x) => c.push(...x);
+    const opt = (flag, id, def) => { if (val(id) !== def) add(flag, val(id)); };
+    if (t === "rsa" || t === "hybrid") {
+      add("--private-key", "@private.pem");
+      if (val("pass")) add("--passphrase", "-");
+      opt("--rsa-padding", "rsapad", "oaep-sha256");
+    }
+    if (t !== "rsa") {
+      if (t === "hybrid") { add("--enc-key", "\"<암호화된_키>\""); opt("--enc-key-enc", "enckey-enc", "auto"); }
+      if (t === "password") {
+        opt("--password-enc", "pw-enc", "utf8");   // -P를 빼면 프롬프트
+        const kdf = val("kdf");
+        if (kdf !== "evp") add("--kdf", kdf);
+        if (val("kdfhash") !== (kdf === "evp" ? "md5" : "sha256")) add("--hash", val("kdfhash"));
+        if (kdf !== "scrypt" && val("iter") !== (kdf === "evp" ? "1" : "10000")) add("--iter", val("iter"));
+        if (kdf === "scrypt") { opt("--scrypt-n", "sn", "16384"); opt("--scrypt-r", "sr", "8"); opt("--scrypt-p", "sp", "1"); }
+        if (val("keylen") && Number(val("keylen")) !== (C.DEFAULT_KEY_LEN || {})[algSel.value]) add("--key-len", val("keylen"));
+        if (val("salt").trim()) { add("--salt", "\"<솔트>\""); opt("--salt-enc", "salt-enc", "auto"); }
+        if ($("saltpre").checked) add("--salt-prefix", val("saltprefix"));
+      }
+      const alg = algSel.value, mode = $("mode").value, stream = isStream(alg);
+      add("-a", alg);
+      if (!stream) add("-m", mode);
+      if (!stream && ["ecb", "cbc"].includes(mode)) opt("-p", "pad", "pkcs7");
+      if (t === "sym") {
+        opt("--key-enc", "key-enc", "auto");   // -k를 빼면 CLI가 키를 프롬프트로 묻는다 (셸 기록에 남지 않음)
+        if (val("keyhash")) { add("--key-hash", val("keyhash")); if (val("khlen")) add("--key-hash-len", val("khlen")); }
+      }
+      const noIv = alg === "rc4" || (!stream && mode === "ecb");
+      if (!noIv && $("ivpre").checked) {
+        add("--iv-prefix", val("ivprefix"));
+        if (C.isAead(alg, mode) && val("tagpos") === "after-iv") add("--tag-pos", "after-iv");
+      } else if (!noIv && val("iv").trim()) { add("-i", "\"<IV>\""); opt("--iv-enc", "iv-enc", "auto"); }
+      if (val("tag").trim()) { add("--tag", "\"<태그>\""); opt("--tag-enc", "tag-enc", "auto"); }
+      if (C.isAead(alg, mode)) opt("--tag-len", "taglen", "16");
+      if (val("aad")) { add("--aad", "\"<AAD>\""); opt("--aad-enc", "aad-enc", "utf8"); }
+      if (Number(val("counter"))) add("--counter", val("counter"));
+      if (t !== "password" && $("usehmac").checked) {
+        add("--hmac-key", "\"<HMAC_키>\""); opt("--hmac-key-enc", "hkey-enc", "auto"); opt("--hmac-hash", "hhash", "sha256");
+        if (val("hlen")) add("--hmac-len", val("hlen"));
+        opt("--hmac-scope", "hscope", "all");
+      }
+    }
+    opt("--data-enc", "data-enc", "auto");
+    add("-d", "@cipher.txt");
+    if ($("batch").checked) add("--lines");
+    return c.join(" ");
+  }
+  const updateCli = () => { const cmd = cliCommand(); if ($("clicmd").value !== cmd) $("clicmd").value = cmd; };
+  document.addEventListener("input", updateCli);
+  document.addEventListener("change", updateCli);
+  document.addEventListener("click", () => setTimeout(updateCli, 0));   // 탭 전환 등
+  setTimeout(updateCli, 0);   // 첫 탭 설정이 끝난 뒤
+  $("clicopy").addEventListener("click", async () => {
+    updateCli();
+    try { await navigator.clipboard.writeText($("clicmd").value); }
+    catch (e) { $("clicmd").select(); document.execCommand("copy"); }
+    $("clicopy").textContent = "복사됨";
+    setTimeout(() => { $("clicopy").textContent = "명령 복사"; }, 1200);
+  });
+
   // ---------- 출력
   function batchLine(r) {
     if (r === null) return "";
@@ -991,7 +1063,14 @@
       key = await C.rsaDecrypt(priv, dec("enckey", "암호화된 키"), val("rsapad"));
       showDerived("복원된 대칭키 (hex)", C.toHex(key));
     }
-    return (d) => { const L = layout(d); return C.symDecrypt(alg, key, L.iv, L.body, { ...symOpts, tag: L.tag }); };
+    return (d) => {
+      const L = layout(d), o = { ...symOpts, tag: L.tag };
+      try { return C.symDecrypt(alg, key, L.iv, L.body, o); }
+      catch (e) {   // 패딩 오류면 패딩 없이 다시 풀어 원인(IV·패딩·키)을 좁혀 덧붙인다
+        if (e instanceof C.DecryptError && /패딩 오류/.test(e.message)) { const h = C.diagnosePadding(alg, key, L.iv, L.body, o); if (h) e.message += " " + h; }
+        throw e;
+      }
+    };
   }
 
   // ---------- 토큰 (JWT · JWE · Fernet)
@@ -1176,14 +1255,25 @@
       finally { if (f.info) showDerived(result ? "유도된 값 (hex)" : "유도된 값 (hex) · 복호화 실패 시점", describeInfo(f.info)); }
       state.result = result;
       render();
-      status(`복호화 성공 · ${result.length}바이트`, "ok"); stamp(verifiedSetup() ? "validated" : "decrypted");
+      const ivWarn = state.tab !== "rsa" ? C.cbcIvWarning(algSel.value, $("mode").value, result) : "";
+      status(`복호화 성공 · ${result.length}바이트` + (ivWarn ? ` · 주의: ${ivWarn}` : ""), ivWarn ? "err" : "ok");
+      stamp(ivWarn ? "estimated" : verifiedSetup() ? "validated" : "decrypted", undefined);
     } catch (e) {
       state.result = null; state.batch = null;
       render(); stamp(state.attempted ? "void" : undefined);
       status(e instanceof C.DecryptError ? e.message : `오류: ${e.message}`, "err");
     } finally {
       btn.disabled = false;
+      revealResult();
     }
+  }
+  // 한 단 배치(좁은 화면)에서는 결과가 입력 칸 아래에 있어, 실행 뒤 결과 머리가 화면 아래쪽이면 보이게 올린다
+  function revealResult() {
+    if (!matchMedia("(max-width: 1079px)").matches) return;
+    const el = $("status").classList.contains("err") || $("status").classList.contains("ok") ? $("status") : $("readout");
+    const r = el.getBoundingClientRect();
+    if (r.top >= 0 && r.top <= innerHeight * 0.5) return;
+    el.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }
   $("run").addEventListener("click", run);
   document.addEventListener("keydown", (e) => {

@@ -154,6 +154,15 @@ with tempfile.TemporaryDirectory() as td:
             "--out-format", "hex")
     check("cli legacy pem", (r.returncode, r.stdout.strip()), (0, hv["plain"]))
 
+    ivw = V["ivWarn"]
+    for iv, want in ((ivw["iv"], True), (ivw["good_iv"], False)):
+        r = cli("sym", "-a", "aes", "-m", "cbc", "-k", ivw["key"], "--key-enc", "hex", "-i", iv, "--iv-enc", "hex", "-d", ivw["data"], "--data-enc", "hex")
+        check("cli ivWarn " + str(want), (r.returncode, "IV가 틀린" in r.stderr), (0, want))
+    # 패딩 오류 진단
+    for c in V["padDiag"]:
+        r = cli("sym", "-a", "aes", "-m", "cbc", "-k", c["key"], "--key-enc", "hex", "-i", c["iv"], "--iv-enc", "hex", "-d", c["data"], "--data-enc", "hex")
+        check("cli padDiag " + c["name"], (r.returncode, c["expect"] in r.stderr), (1, True))
+
     # JWT(JWS) 서명 확인
     for c in V["jwt"]:
         if c.get("secret"):

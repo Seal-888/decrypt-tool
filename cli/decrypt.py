@@ -930,6 +930,55 @@ def jws_verify(header, signing_input: bytes, sig: bytes, *, key: bytes | None = 
         raise DecryptError(f"{alg} 서명이 맞지 않습니다. 공개키가 다르거나 토큰이 변조됐습니다.")
 
 
+def guess_padding(p: bytes, bs: int):
+    """평문 끝 바이트 모양으로 패딩 이름 추정 → (이름, 본문 길이) 또는 None"""
+    n, L = p[-1], len(p)
+    if n == 0:
+        i = L
+        while i > 0 and p[i - 1] == 0:
+            i -= 1
+        return ("iso7816", i - 1) if i > 0 and p[i - 1] == 0x80 and L - i < bs else ("zero", i)
+    if n == 0x80:
+        return ("iso7816", L - 1)
+    if 1 <= n <= bs and n <= L:
+        return ("x923" if all(b == 0 for b in p[L - n:L - 1]) else "iso10126", L - n)
+    return None
+
+
+def cbc_iv_warning(alg, mode, plain: bytes) -> str:
+    """CBC 복호화가 성공했는데 첫 블록만 깨져 있으면(IV만 틀린 전형적 모양) 경고 문구"""
+    if mode != "cbc" or alg not in BLOCK_CIPHERS:
+        return ""
+    bs = BLOCK_CIPHERS[alg][0]
+    if len(plain) < bs + 8:
+        return ""
+    return "첫 블록만 깨지고 둘째 블록부터는 읽힙니다. 키는 맞고 IV가 틀린 것 같습니다 (IV 값·위치·인코딩을 확인하세요)." if text_score(plain[bs:]) >= 0.9 and text_score(plain[:bs]) < 0.75 else ""
+
+
+def diagnose_padding(alg, key, iv, body, *, mode="cbc", **kw) -> str:
+    """CBC·ECB 패딩 오류일 때 패딩 없이 다시 풀어 원인을 좁힌다 (웹과 같은 규칙)"""
+    if alg not in BLOCK_CIPHERS or mode not in ("cbc", "ecb"):
+        return ""
+    try:
+        raw = sym_decrypt(alg, key, iv, body, mode=mode, padding="none", **kw)
+    except DecryptError:
+        return ""
+    if not raw:
+        return ""
+    bs = BLOCK_CIPHERS[alg][0]
+    g = guess_padding(raw, bs)
+    core = raw[:g[1]] if g else raw
+    if core and text_score(core) >= 0.9:
+        return (f"패딩을 빼고 보면 평문이 읽힙니다. 패딩 방식이 '{g[0]}'인 것 같습니다." if g
+                else "패딩을 빼고 보면 평문이 읽힙니다. 패딩이 없는 데이터('none')인 것 같습니다.")
+    if mode == "cbc" and len(raw) > bs:
+        rest = raw[bs:max(bs, g[1]) if g else len(raw)]
+        if len(rest) >= 8 and text_score(rest) >= 0.9 and text_score(raw[:bs]) < 0.75:
+            return "첫 블록만 깨지고 둘째 블록부터는 읽힙니다. 키는 맞고 IV가 틀린 것 같습니다 (IV 값·위치·인코딩을 확인하세요)."
+    return ("패딩 없이 풀어도 읽을 만한 글자가 거의 없습니다. 키가 틀렸거나 알고리즘·모드가 다를 가능성이 큽니다"
+            " (평문이 압축·바이너리면 이 판단은 맞지 않을 수 있습니다).")
+
+
 def text_score(p: bytes) -> float:
     """출력 가능한 ASCII·올바른 UTF-8 다바이트 문자가 차지하는 비율 (0~1)."""
     if not p:
@@ -1490,8 +1539,18 @@ def make_decryptor(args):
 
     def f(data, iv=None):
         the_iv, the_tag, body = layout(data, iv)
-        return sym_decrypt(alg, key, the_iv, body, mode=mode, padding=args.padding, tag=the_tag,
-                           aad=aad, tag_len=args.tag_len, counter=args.counter)
+        try:
+            plain = sym_decrypt(alg, key, the_iv, body, mode=mode, padding=args.padding, tag=the_tag,
+                                aad=aad, tag_len=args.tag_len, counter=args.counter)
+            warn = cbc_iv_warning(alg, mode, plain)
+            if warn and not getattr(args, "csv_column", None):
+                print(f"[!] 주의: {warn}", file=sys.stderr)
+            return plain
+        except DecryptError as e:
+            if "패딩 오류" not in str(e):
+                raise
+            hint = diagnose_padding(alg, key, the_iv, body, mode=mode, counter=args.counter)
+            raise DecryptError(f"{e} {hint}".strip()) from None
     return f
 
 

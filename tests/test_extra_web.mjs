@@ -94,6 +94,23 @@ for (const c of V.jwtBad) {
   await mustFail("jwt bad " + c.name, async () => C.jwsVerify(C.jwsParse(c.token), c.secret ? { key: C.utf8(c.secret) } : { pub: await C.loadPublicKey(c.pub) }));
 }
 await mustFail("ec key for rsa decrypt", () => C.loadPrivateKey(V.ecPrivPem));
+
+// IV만 틀린 CBC: 성공하지만 경고
+await guard("ivWarn", async () => {
+  const w = V.ivWarn, [k, bad, good, d] = [w.key, w.iv, w.good_iv, w.data].map((x) => C.decode(x, "hex", "x"));
+  check("ivWarn 틀린 IV", C.cbcIvWarning("aes", "cbc", C.symDecrypt("aes", k, bad, d, { mode: "cbc" })).includes("IV가 틀린"), true);
+  check("ivWarn 맞는 IV", C.cbcIvWarning("aes", "cbc", C.symDecrypt("aes", k, good, d, { mode: "cbc" })), "");
+});
+// 패딩 오류 진단
+for (const c of V.padDiag) {
+  await guard("padDiag " + c.name, async () => {
+    const [k, iv, d] = [c.key, c.iv, c.data].map((x) => C.decode(x, "hex", "x"));
+    let msg = "";
+    try { C.symDecrypt("aes", k, iv, d, { mode: "cbc" }); } catch (e) { msg = e.message; }
+    check("padDiag " + c.name + " 패딩 오류", /패딩 오류/.test(msg), true);
+    check("padDiag " + c.name, C.diagnosePadding("aes", k, iv, d, { mode: "cbc" }).includes(c.expect), true);
+  });
+}
 // PKCS#12(.pfx): 파일 열기로 넣으면 base64가 된다
 for (const c of V.pfx) {
   await guard("pfx " + c.name, async () => {

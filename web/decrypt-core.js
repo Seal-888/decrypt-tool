@@ -1778,6 +1778,44 @@
     }
     return good / n;
   }
+  /** 패딩 이름 추정: 평문 끝 바이트 모양으로 (없으면 null) */
+  function guessPadding(p, bs) {
+    const n = p[p.length - 1], L = p.length;
+    if (n === 0) { let i = L; while (i > 0 && p[i - 1] === 0) i--; return i > 0 && p[i - 1] === 0x80 && L - i < bs ? ["iso7816", i - 1] : ["zero", i]; }
+    if (n === 0x80) return ["iso7816", L - 1];
+    if (n >= 1 && n <= bs && n <= L) {
+      let zeros = true;
+      for (let i = L - n; i < L - 1; i++) if (p[i] !== 0) zeros = false;
+      return [zeros ? "x923" : "iso10126", L - n];
+    }
+    return null;
+  }
+  /** CBC 복호화가 성공했는데 첫 블록만 깨져 있으면(IV만 틀린 전형적 모양) 경고 문구, 아니면 빈 문자열 */
+  function cbcIvWarning(alg, mode, plain) {
+    if (mode !== "cbc" || !(alg in BLOCK_CIPHERS)) return "";
+    const bs = BLOCK_CIPHERS[alg].bs;
+    if (plain.length < bs + 8) return "";
+    return textScore(plain.subarray(bs)) >= 0.9 && textScore(plain.subarray(0, bs)) < 0.75 ? "첫 블록만 깨지고 둘째 블록부터는 읽힙니다. 키는 맞고 IV가 틀린 것 같습니다 (IV 값·위치·인코딩을 확인하세요)." : "";
+  }
+  /** CBC·ECB 패딩 오류일 때 패딩 없이 다시 풀어 원인을 좁힌다. 판단 근거가 없으면 빈 문자열 */
+  function diagnosePadding(alg, key, iv, body, opts = {}) {
+    const mode = opts.mode || "cbc";
+    if (!(alg in BLOCK_CIPHERS) || !["cbc", "ecb"].includes(mode)) return "";
+    let raw;
+    try { raw = symDecrypt(alg, key, iv, body, { ...opts, padding: "none" }); } catch (e) { return ""; }
+    const bs = BLOCK_CIPHERS[alg].bs;
+    if (!raw.length) return "";
+    const g = guessPadding(raw, bs), core = g ? raw.subarray(0, g[1]) : raw;
+    if (core.length && textScore(core) >= 0.9) {
+      return g ? `패딩을 빼고 보면 평문이 읽힙니다. 패딩 방식이 '${g[0]}'인 것 같습니다.` : "패딩을 빼고 보면 평문이 읽힙니다. 패딩이 없는 데이터('none')인 것 같습니다.";
+    }
+    if (mode === "cbc" && raw.length > bs) {
+      const rest = raw.subarray(bs, g ? Math.max(bs, g[1]) : raw.length);
+      if (rest.length >= 8 && textScore(rest) >= 0.9 && textScore(raw.subarray(0, bs)) < 0.75)
+        return "첫 블록만 깨지고 둘째 블록부터는 읽힙니다. 키는 맞고 IV가 틀린 것 같습니다 (IV 값·위치·인코딩을 확인하세요).";
+    }
+    return "패딩 없이 풀어도 읽을 만한 글자가 거의 없습니다. 키가 틀렸거나 알고리즘·모드가 다를 가능성이 큽니다 (평문이 압축·바이너리면 이 판단은 맞지 않을 수 있습니다).";
+  }
   function pkcs7Ok(p, bs) {
     if (!p.length) return false;
     const n = p[p.length - 1];
@@ -1969,7 +2007,7 @@
   return {
     DecryptError, BLOCK_CIPHERS, STREAM_CIPHERS, MODES, PADDINGS, RSA_PADDINGS: ["oaep-sha1", "oaep-sha256", "oaep-sha384", "oaep-sha512", "pkcs1v15"],
     decode, toHex, toB64, fromHex, fromB64, utf8, utf8dec,
-    symDecrypt, loadPrivateKey, rsaDecrypt,
+    symDecrypt, diagnosePadding, cbcIvWarning, loadPrivateKey, rsaDecrypt,
     passwordDecrypt, splitSalted, derivedIvLen, KDFS, KDF_HASHES, DEFAULT_KEY_LEN,
     TAG_POSITIONS, isAead, naturalIvLen, splitLayout, autoSearch, autoDescribe, autoCommand, textScore, variants,
     KEY_HASHES, hashKey, keyHashVariants, HMAC_SCOPES, hmacVerify, hmacLen, detectFormat, decompress, hexdump,
