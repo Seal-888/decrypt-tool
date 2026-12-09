@@ -51,7 +51,7 @@ except ImportError:  # pragma: no cover
 
 from aria import ARIA
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 
 class DecryptError(Exception):

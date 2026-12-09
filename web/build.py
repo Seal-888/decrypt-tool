@@ -29,7 +29,9 @@ for family, fname, weight in FONTS:
                  % (family, weight, b64, "" if family == "Do Hyeon" else
                     "unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212;"))
 tpl = tpl.replace("/*__FONTS__*/", "\n  ".join(faces))
-out = tpl.replace("/*__CORE__*/", core)
+import re
+version = re.search(r'^version = "([^"]+)"', open(os.path.join(HERE, "..", "pyproject.toml"), encoding="utf-8").read(), re.M).group(1)
+out = tpl.replace("/*__CORE__*/", core).replace("__VERSION__", version)
 with open(os.path.join(HERE, "decrypt.html"), "w", encoding="utf-8", newline="\n") as f:
     f.write(out)
 print(f"decrypt.html built ({len(out.encode()) // 1024} KB)")

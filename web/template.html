@@ -543,7 +543,7 @@
     </details>
   </section>
 </main>
-<footer><b>Decrypt Tool</b> · MIT License · 오프라인 단일 파일</footer>
+<footer><b>Decrypt Tool</b> v__VERSION__ · MIT License · 오프라인 단일 파일</footer>
 
 <script>
 /*__CORE__*/
@@ -808,17 +808,19 @@
   }
   // 칸 위에 놓으면 그 칸으로, 그 밖에 놓으면 암호문(토큰) 칸으로. 브라우저가 파일을 열어 페이지를 떠나지 않게 막는다
   const dropTarget = (e) => (e.target.closest && e.target.closest("#pem") ? "pem" : "data");
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");   // 글자 끌어다 놓기는 브라우저 기본 동작 그대로
   let dragDepth = 0;
   const clearDrop = () => { dragDepth = 0; for (const id of ["data", "pem"]) $(id).classList.remove("drop"); };
-  window.addEventListener("dragenter", (e) => { if (![...(e.dataTransfer?.types || [])].includes("Files")) return; e.preventDefault(); dragDepth++; });
+  window.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; });
   window.addEventListener("dragover", (e) => {
-    if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
+    if (!hasFiles(e)) return;
     e.preventDefault(); e.dataTransfer.dropEffect = "copy";
     const t = dropTarget(e), visible = (id) => !$(id).closest(".hidden");
     for (const id of ["data", "pem"]) $(id).classList.toggle("drop", id === (visible(t) ? t : "data"));
   });
-  window.addEventListener("dragleave", () => { if (--dragDepth <= 0) clearDrop(); });
+  window.addEventListener("dragleave", (e) => { if (hasFiles(e) && --dragDepth <= 0) clearDrop(); });
   window.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
     e.preventDefault();
     const target = [...document.querySelectorAll("textarea.drop")].map((x) => x.id)[0] || dropTarget(e);
     clearDrop();

@@ -11,7 +11,13 @@ RSA 개인키로 암호화된 대칭키를 먼저 풀고, 그 키로 본문을 �
 
 ## 빠르게 시작하기
 
-**HTML 버전 (설치 없음):** `web/decrypt.html` 파일 하나를 내려받아 브라우저(Chrome·Edge·Firefox)로 열면 됩니다. 인터넷 연결이 없어도 동작합니다.
+**HTML 버전 (설치 없음):** `decrypt.html` 파일 하나를 내려받아 브라우저(Chrome·Edge·Firefox)로 열면 됩니다. 인터넷 연결이 없어도 동작합니다.
+
+1. [decrypt.html 원본 열기](https://raw.githubusercontent.com/Seal-888/decrypt-tool/main/web/decrypt.html)를 누릅니다. 소스 코드가 글자로 보이는 것이 정상입니다.
+2. `Ctrl`+`S`로 저장합니다. 파일 이름은 `decrypt.html`, 파일 형식은 "모든 파일"로 둡니다.
+3. 저장한 파일을 더블클릭해 엽니다. 페이지 아래쪽에 버전(`v1.2.0` 등)이 표시됩니다.
+
+저장소 전체가 필요하면 위쪽 **Code ▸ Download ZIP**으로 받아 `web/decrypt.html`을 열어도 됩니다.
 
 **CLI 버전:** Python 3.9 이상이 필요합니다.
 
