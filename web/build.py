@@ -13,6 +13,19 @@ tpl = open(os.path.join(HERE, "template.html"), encoding="utf-8").read()
 core = open(os.path.join(HERE, "decrypt-core.js"), encoding="utf-8").read()
 if "</script" in core.lower():
     raise SystemExit("decrypt-core.js 안에 '</script'가 있어 인라인할 수 없습니다.")
+import base64
+
+# 오프라인 단일 파일이라 글꼴(Latin 부분집합, SIL OFL)을 data URI로 넣는다. 한글은 시스템 글꼴을 쓴다.
+FONTS = [("Sofia Sans Condensed", "sofia-sans-condensed-latin.woff2", "100 1000"),
+         ("Martian Mono", "martian-mono-latin.woff2", "100 800")]
+faces = []
+for family, fname, weight in FONTS:
+    b64 = base64.b64encode(open(os.path.join(HERE, "fonts", fname), "rb").read()).decode()
+    faces.append('@font-face { font-family: "%s"; font-style: normal; font-weight: %s; font-display: swap; '
+                 'src: url(data:font/woff2;base64,%s) format("woff2"); '
+                 'unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212; }'
+                 % (family, weight, b64))
+tpl = tpl.replace("/*__FONTS__*/", "\n  ".join(faces))
 out = tpl.replace("/*__CORE__*/", core)
 with open(os.path.join(HERE, "decrypt.html"), "w", encoding="utf-8", newline="\n") as f:
     f.write(out)

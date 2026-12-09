@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 tests/vectors_*.json
+.impeccable/questions/
+.impeccable/reference/
+.impeccable/hook.cache.json

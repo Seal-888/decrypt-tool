@@ -3,155 +3,179 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <title>Decrypt Tool</title>
 <style>
+  /*__FONTS__*/
   :root {
-    --primary: #243B53; --primary-2: #334E68; --tint: #D9E2EA; --line: #C9D4DE; --accent: #8FA9BF; --bg: #EDF1F4; --well: #F6F8FA;
-    --text: #2A2F38; --muted: #546070; --white: #FFFFFF;
-    --err: #A61B1B; --err-bg: #FBEAEA; --err-line: #E8B4B4; --ok: #1E6B3A; --ok-bg: #E7F4EC; --ok-line: #B5DCC2;
-    --radius: 6px; --mono: ui-monospace, "Cascadia Mono", Consolas, "D2Coding", monospace;
-    --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
+    /* 항공권 지갑: 캐리어 네이비 · 제트 레드 · 쿠폰 화이트 · 카본 퍼플 */
+    --navy: #0D1B3D; --navy-2: #1B2C55; --navy-3: #33446E; --red: #D7262D; --red-2: #B71D24;
+    --stock: #F2F2F0; --coupon: #FFFFFF; --purple: #4B2E83; --carbon: #EEE8F8; --carbon-ink: #2B1C52; --carbon-line: #C9BBE6;
+    --ink: #1A1F2B; --muted: #4A5368; --rule: #C3C8D4; --field: #9AA3B8;
+    --ok: #1C6B3A; --ok-bg: #E6F2EA; --err: #B71D24; --err-bg: #FBEAEA;
+    --disp: "Sofia Sans Condensed", "Arial Narrow", "Malgun Gothic", sans-serif;
+    --mono: "Martian Mono", ui-monospace, Consolas, "D2Coding", monospace;
+    --sans: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif;
+    --r: 3px; --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
   }
   * { box-sizing: border-box; }
-  html { scrollbar-color: var(--accent) transparent; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif; accent-color: var(--primary); }
-  ::selection { background: var(--tint); color: var(--primary); }
+  html { scrollbar-color: var(--navy-3) transparent; }
+  body { margin: 0; background: var(--stock); color: var(--ink); font: 14px/1.55 var(--sans); accent-color: var(--navy); }
+  ::selection { background: var(--carbon-line); color: var(--carbon-ink); }
   .wrap { max-width: 1240px; margin: 0 auto; padding: 0 var(--s5); }
+  .mono, textarea, input.mono { font-family: var(--mono); font-size: 12.5px; letter-spacing: -0.01em; }
 
-  /* 머리글과 탭 */
-  header { background: var(--primary); color: var(--white); padding-top: var(--s5); }
-  h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
-  .sub { margin: var(--s1) 0 var(--s4); color: var(--tint); font-size: 13.5px; }
-  nav { display: flex; gap: var(--s1); overflow-x: auto; scrollbar-width: none; }
-  nav button { white-space: nowrap; flex: none; appearance: none; border: 0; background: transparent; color: var(--tint); padding: 10px 18px; font: inherit; font-size: 14px; cursor: pointer; border-radius: var(--radius) var(--radius) 0 0; transition: background-color .15s ease-out, color .15s ease-out; }
-  nav button:hover { background: rgba(255,255,255,.08); color: var(--white); }
-  nav button[aria-selected="true"] { background: var(--bg); color: var(--primary); font-weight: 700; }
-  nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  /* 머리 띠: 네이비 + 탭 머리표 */
+  header { background: var(--navy); color: #fff; padding-top: var(--s5); border-bottom: 4px solid var(--red); }
+  .brand { display: flex; align-items: baseline; gap: var(--s4); flex-wrap: wrap; }
+  h1 { margin: 0; font: 800 28px/1 var(--disp); letter-spacing: 0.06em; text-transform: uppercase; }
+  .sub { margin: 0; color: #C9D0E0; font-size: 13px; }
+  nav { display: flex; gap: 6px; margin-top: var(--s5); overflow-x: auto; scrollbar-width: none; }
+  nav button { white-space: nowrap; flex: none; appearance: none; border: 1px solid var(--navy-3); border-bottom: 0; background: transparent; color: #DDE2EE; padding: 9px 18px 8px; font: 700 14.5px/1.3 var(--sans); cursor: pointer; border-radius: var(--r) var(--r) 0 0; transition: background-color .15s ease-out, color .15s ease-out; }
+  nav button:hover { background: var(--navy-2); color: #fff; }
+  nav button[aria-selected="true"] { background: var(--coupon); border-color: var(--coupon); color: var(--navy); }
+  nav button:focus-visible { outline: 2px solid var(--carbon-line); outline-offset: -3px; }
 
-  /* 두 칸 배치: 왼쪽 입력, 오른쪽 실행·결과 */
+  /* 두 칸: 왼쪽 쿠폰(입력), 오른쪽 스텁(실행·결과) */
   main { padding: var(--s5) 0 var(--s6); display: grid; gap: var(--s5); grid-template-columns: minmax(0, 1fr); }
   .form-col, .result-col { min-width: 0; }
+  .result-col { overflow: hidden; }
   @media (min-width: 1080px) {
     main { grid-template-columns: minmax(0, 1fr) minmax(380px, 440px); grid-template-rows: auto 1fr; align-items: start; }
     .help { grid-column: 1; }
     .result-col { grid-column: 2; grid-row: 1 / span 2; position: sticky; top: var(--s4); max-height: calc(100vh - var(--s6)); overflow-y: auto; scrollbar-width: thin; }
   }
-
-  .surface { background: var(--white); border: 1px solid var(--tint); border-radius: var(--radius); }
+  .surface { background: var(--coupon); border: 1.5px solid var(--navy); border-radius: 4px; }
   .form { padding: 0 var(--s5); }
   .group { padding: var(--s5) 0; }
-  .group:not(.hidden) ~ .group:not(.hidden) { border-top: 1px solid var(--tint); }
-  .group > h2, .result h2 { font-size: 16px; margin: 0 0 var(--s4); color: var(--primary); letter-spacing: -0.01em; }
+  .group:not(.hidden) ~ .group:not(.hidden) { border-top: 1.5px dashed var(--navy); }
+  .group > h2, .result h2 { margin: 0 0 var(--s4); font: 700 17px/1.3 var(--sans); letter-spacing: -0.01em; color: var(--navy); }
+  .group > h2::before, .result h2::before { content: "///"; margin-right: 8px; font: 800 18px var(--disp); color: var(--red); letter-spacing: -0.06em; }
 
-  /* 입력 칸: 라벨 줄 오른쪽에 인코딩·보조 버튼 */
+  /* 칸 */
   .field { display: flex; flex-direction: column; gap: 6px; }
   .field + .field, .field + .grid, .grid + .field, .grid + .grid, .grid + .note, .field + .note, .note + .field, .field + #f-hmac, #f-hmac + #f-aead, .field + #f-aead, #f-aead + .field { margin-top: var(--s4); }
-  .fhead { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-height: 32px; }
+  .fhead { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-height: 30px; }
   .fhead label { flex: 1; min-width: 0; }
   .ftools { display: flex; align-items: center; gap: 6px; flex: none; }
   .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s4); }
   .grid .fhead { min-height: 0; }
   .grid > .field { margin: 0; }
-  label { font-size: 13px; font-weight: 600; color: var(--primary); }
-  input, select, textarea { font: inherit; color: var(--text); background: var(--white); border: 1px solid #B8C6D3; border-radius: var(--radius); padding: 8px 10px; caret-color: var(--primary); width: 100%; transition: border-color .15s ease-out; }
-  input:hover, select:hover, textarea:hover { border-color: var(--accent); }
-  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--primary); }
-  input:disabled { background: var(--well); color: var(--muted); }
+  label { font-size: 14px; font-weight: 700; color: var(--navy); }
+  input, select, textarea { font: inherit; color: var(--ink); background: var(--coupon); border: 1px solid var(--field); border-radius: var(--r); padding: 8px 10px; caret-color: var(--purple); width: 100%; transition: border-color .15s ease-out; }
+  input:hover, select:hover, textarea:hover { border-color: var(--navy-3); }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--carbon-line); outline-offset: 0; border-color: var(--purple); }
+  input:disabled { background: var(--stock); color: var(--muted); }
   input[type=checkbox] { width: auto; }
-  textarea, .mono { font-family: var(--mono); font-size: 13px; }
-  textarea { resize: vertical; min-height: 96px; line-height: 1.5; }
-  select.enc { width: 92px; flex: none; padding: 4px 8px; font-size: 13px; }
-  .hint { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  textarea { resize: vertical; min-height: 96px; line-height: 1.6; }
+  select.enc { width: 92px; flex: none; padding: 3px 8px; font: 500 12px var(--mono); color: var(--purple); }
+  .hint { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .hint:empty { display: none; }
   .hint.bad { color: var(--err); }
   .hint.good { color: var(--ok); }
-
-  /* 필드에 딸린 선택 옵션 */
-  .opts { display: flex; gap: var(--s2) var(--s4); align-items: center; flex-wrap: wrap; font-size: 13px; color: var(--text); }
-  .opts input[type=number] { width: 72px; padding: 4px 8px; }
-  .opts select { width: auto; padding: 4px 8px; font-size: 13px; }
-  .opts label:not(.chk) { font-weight: 600; }
-  .chk { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; color: var(--text); font-size: 13px; cursor: pointer; }
+  .opts { display: flex; gap: var(--s2) var(--s4); align-items: center; flex-wrap: wrap; font-size: 14px; }
+  .opts input[type=number] { width: 72px; padding: 4px 8px; font: 12.5px var(--mono); }
+  .opts select { width: auto; padding: 4px 8px; }
+  .chk { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; color: var(--ink); font-size: 14px; cursor: pointer; }
   .chk input { margin: 0; width: 15px; height: 15px; }
   .sub-opt { display: inline-flex; align-items: center; gap: 6px; }
-
-  .note { font-size: 12.5px; line-height: 1.6; color: var(--muted); background: var(--well); border: 1px solid var(--tint); border-radius: var(--radius); padding: var(--s2) var(--s3); margin: 0; }
+  .note { font-size: 13px; line-height: 1.6; color: var(--muted); background: var(--stock); border: 1px solid var(--rule); border-radius: var(--r); padding: var(--s2) var(--s3); margin: 0; }
   .note:empty { display: none; }
   .group > .note:first-of-type { margin-bottom: var(--s4); }
   .hidden { display: none !important; }
 
-  /* 버튼 */
-  .btn { appearance: none; border: 1px solid var(--primary); background: var(--white); color: var(--primary); padding: 8px 14px; border-radius: var(--radius); font: inherit; font-size: 13.5px; cursor: pointer; white-space: nowrap; transition: background-color .15s ease-out; }
-  .btn:hover { background: var(--bg); }
-  .btn:focus-visible, .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .btn.sm { padding: 4px 10px; font-size: 12.5px; border-color: #B8C6D3; }
-  .btn.primary { background: var(--primary); color: var(--white); font-weight: 700; padding: 11px 28px; font-size: 15px; }
-  .btn.primary:hover { background: var(--primary-2); }
+  /* 버튼: 제트 레드는 주 실행에만 */
+  .btn { appearance: none; border: 1.5px solid var(--navy); background: var(--coupon); color: var(--navy); padding: 8px 14px; border-radius: var(--r); font: 700 14px var(--sans); cursor: pointer; white-space: nowrap; transition: background-color .15s ease-out, color .15s ease-out; }
+  .btn:hover { background: var(--navy); color: #fff; }
+  .btn:focus-visible, .seg button:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
+  .btn.sm { padding: 3px 10px; font-size: 12.5px; border-width: 1px; }
+  .btn.primary { background: var(--red); border-color: var(--red); color: #fff; padding: 12px 28px; font-size: 16px; letter-spacing: 0.04em; }
+  .btn.primary:hover { background: var(--red-2); border-color: var(--red-2); }
   .btn:disabled { opacity: .55; cursor: wait; }
-  .seg { display: inline-flex; border: 1px solid #B8C6D3; border-radius: var(--radius); overflow: hidden; }
-  .seg button { border: 0; background: var(--white); padding: 5px 11px; font: inherit; font-size: 13px; cursor: pointer; color: var(--text); }
-  .seg button + button { border-left: 1px solid var(--tint); }
-  .seg button[aria-pressed="true"] { background: var(--primary); color: var(--white); }
+  .seg { display: inline-flex; border: 1.5px solid var(--navy); border-radius: var(--r); overflow: hidden; }
+  .seg button { border: 0; background: var(--coupon); padding: 4px 11px; font: 700 13.5px/1.3 var(--sans); cursor: pointer; color: var(--navy); }
+  .seg button + button { border-left: 1px solid var(--rule); }
+  .seg button[aria-pressed="true"] { background: var(--navy); color: #fff; }
 
-  /* 오른쪽: 실행과 결과 */
+  /* 오른쪽 스텁 */
   .runbar { padding: var(--s4); display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
   .runbar .btn.primary { flex: 1; }
-  .kbd { width: 100%; font-size: 12px; color: var(--muted); }
-  kbd { font: 11.5px var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--well); color: var(--text); }
-  .status { padding: 10px 14px; border-radius: var(--radius); font-size: 13.5px; display: none; margin: 0 var(--s4) var(--s4); }
-  .status.err { display: block; background: var(--err-bg); color: var(--err); border: 1px solid var(--err-line); }
-  .status.ok { display: block; background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok-line); }
-  .result { border-top: 1px solid var(--tint); padding: var(--s4); display: flex; flex-direction: column; gap: var(--s3); }
+  .kbd { width: 100%; font-size: 12.5px; color: var(--muted); }
+  kbd { font: 11px var(--mono); border: 1px solid var(--field); border-radius: 3px; padding: 0 5px; background: var(--stock); color: var(--ink); }
+  .status { padding: 10px 14px; border-radius: var(--r); font-size: 13.5px; display: none; margin: 0 var(--s4) var(--s4); }
+  .status.err { display: block; background: var(--err-bg); color: var(--err); border: 1px solid #E8B4B4; }
+  .status.ok { display: block; background: var(--ok-bg); color: var(--ok); border: 1px solid #B5D6C0; }
+  .result { position: relative; border-top: 1.5px dashed var(--navy); padding: var(--s4); display: flex; flex-direction: column; gap: var(--s3); }
+  .result::before, .result::after { content: ""; position: absolute; top: -9px; width: 16px; height: 16px; border-radius: 50%; background: var(--stock); border: 1.5px solid var(--navy); }
+  .result::before { left: -9px; } .result::after { right: -9px; }
   .result-head { display: flex; justify-content: space-between; align-items: center; gap: var(--s2); flex-wrap: wrap; }
   .result-head h2 { margin: 0; }
-  #out { min-height: 240px; background: var(--well); }
+
+  /* 판독값과 도장 */
+  .readout { display: flex; align-items: flex-end; gap: var(--s3); min-height: 52px; }
+  .readout:not(.on) { display: none; }
+  .rnum { font: 600 34px/1 var(--mono); color: var(--purple); letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
+  .rlab { display: flex; flex-direction: column; gap: 2px; padding-bottom: 2px; min-width: 0; }
+  .rlab b { font: 800 14px/1 var(--disp); letter-spacing: 0.1em; color: var(--navy); }
+  .rlab span { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+  .stamp { margin-left: auto; align-self: center; flex: none; border: 3px solid currentColor; border-radius: 4px; padding: 3px 12px 2px; font: 800 20px/1.1 var(--disp); letter-spacing: 0.16em; transform: rotate(-5deg); }
+  .stamp:empty { display: none; }
+  .stamp.validated { color: var(--ok); } .stamp.decrypted { color: var(--navy); } .stamp.void { color: var(--red); }
+  .stamp.press { animation: press .22s cubic-bezier(.2, .9, .3, 1); }
+  @keyframes press { from { transform: rotate(-5deg) scale(1.35); opacity: 0; } to { transform: rotate(-5deg) scale(1); opacity: 1; } }
+  #out::placeholder { color: #6E5F96; }
+  #out[wrap=off] { font-size: 11px; overflow-x: auto; }
+  #out { min-height: 260px; background: var(--carbon); border-color: var(--carbon-line); color: var(--carbon-ink); }
   .tools { display: flex; gap: var(--s2); flex-wrap: wrap; }
   .tools .btn { flex: 1; }
-  #f-reckey textarea { min-height: 0; background: var(--well); }
+  #f-reckey textarea { min-height: 0; background: var(--carbon); border-color: var(--carbon-line); color: var(--carbon-ink); }
 
-  /* 자동 탐색 후보 */
+  /* 자동 탐색 후보: 쿠폰 한 장씩 */
   #auto-results:empty { display: none; }
   #auto-results { display: flex; flex-direction: column; gap: var(--s2); }
-  .cand { border: 1px solid var(--tint); border-radius: var(--radius); padding: var(--s3); font-size: 13.5px; }
-  .cand.best { border-color: var(--primary); background: var(--well); }
-  .cand-head { display: flex; gap: var(--s2); align-items: baseline; flex-wrap: wrap; margin-bottom: var(--s1); }
-  .score { font-weight: 700; color: var(--primary); font-variant-numeric: tabular-nums; }
-  .cand .mono { font-size: 12px; word-break: break-all; margin-top: var(--s1); }
+  .cand { border: 1.5px solid var(--navy); border-radius: var(--r); font-size: 13.5px; overflow: hidden; background: var(--coupon); }
+  .cand > :not(.cand-head) { margin-left: var(--s3); margin-right: var(--s3); }
+  .cand-head { display: flex; gap: var(--s2); align-items: baseline; flex-wrap: wrap; padding: 6px var(--s3); margin-bottom: var(--s2); border-bottom: 1px solid var(--rule); background: var(--stock); }
+  .cand.best .cand-head { background: var(--navy); color: #fff; border-color: var(--navy); }
+  .score { font: 800 15px var(--disp); letter-spacing: 0.06em; color: var(--purple); }
+  .cand.best .score { color: #fff; }
+  .cand .mono { font-size: 11.5px; word-break: break-all; margin-top: var(--s1); }
   .cand .cmd { color: var(--muted); }
-  .cand .btn { margin-top: var(--s2); padding: 5px 12px; font-size: 13px; }
+  .cand .btn { margin: var(--s2) var(--s3) var(--s3); padding: 4px 12px; font-size: 13px; }
 
-  /* AEAD·HMAC 세부 */
   #f-aead { display: flex; flex-wrap: wrap; gap: var(--s4); }
   #f-aead > .field { flex: 2 1 260px; margin: 0; }
   #f-aead > #f-tag, #f-aead > #f-aad { flex-basis: 100%; }
   #f-aead > #f-taglen, #f-aead > #f-tagpos { flex: 1 1 160px; }
 
-  /* 도움말 */
   .help { padding: var(--s4) var(--s5); }
-  details { font-size: 13.5px; }
-  details summary { cursor: pointer; color: var(--primary); font-weight: 600; }
+  details { font-size: 14px; }
+  details summary { cursor: pointer; color: var(--navy); font: 700 15px var(--sans); }
   table { border-collapse: collapse; width: 100%; margin-top: var(--s3); font-size: 13px; }
-  th { background: var(--primary); color: var(--white); text-align: left; padding: 7px 10px; font-weight: 600; }
-  td { border: 1px solid var(--tint); padding: 6px 10px; vertical-align: top; }
+  th { background: var(--navy); color: #fff; text-align: left; padding: 7px 10px; font: 700 13px var(--sans); }
+  td { border: 1px solid var(--rule); padding: 6px 10px; vertical-align: top; }
   footer { color: var(--muted); font-size: 12.5px; text-align: center; padding: var(--s2) 0 var(--s6); }
+  footer b { font: 700 13px var(--disp); letter-spacing: 0.08em; text-transform: uppercase; color: var(--navy); }
 
   @media (max-width: 720px) {
     .wrap { padding: 0 var(--s4); }
     .form { padding: 0 var(--s4); }
     .grid { grid-template-columns: 1fr; }
-    nav button { padding: 9px 12px; font-size: 13px; }
+    nav button { padding: 8px 12px 7px; font-size: 14px; }
+    h1 { font-size: 24px; }
     .help { padding: var(--s4); }
   }
-  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
 <header>
   <div class="wrap">
-    <h1>Decrypt Tool</h1>
-    <p class="sub">IV · 암호문 · 키를 넣어 복호화합니다. 모든 처리는 이 브라우저 안에서만 이뤄지고, 외부로 전송되지 않습니다.</p>
+    <div class="brand">
+      <h1>Decrypt Tool</h1>
+      <p class="sub">IV · 암호문 · 키를 넣어 복호화합니다. 모든 처리는 이 브라우저 안에서만 이뤄지고, 외부로 전송되지 않습니다.</p>
+    </div>
     <nav role="tablist" aria-label="복호화 방식">
       <button role="tab" data-tab="sym" aria-selected="true">대칭키</button>
       <button role="tab" data-tab="rsa" aria-selected="false">RSA</button>
@@ -458,8 +482,9 @@
         <button type="button" data-fmt="hexdump" aria-pressed="false">Hexdump</button>
       </div>
     </div>
+    <div class="readout" id="readout"><span class="rnum" id="rnum"></span><span class="rlab"><b id="runit">BYTES</b><span id="rkind"></span></span><span class="stamp" id="stamp"></span></div>
     <div id="auto-results" data-show="auto"></div>
-    <textarea id="out" class="mono" readonly rows="10" spellcheck="false" aria-label="복호화 결과"></textarea>
+    <textarea id="out" class="mono" readonly rows="10" spellcheck="false" aria-label="복호화 결과" placeholder="복호화한 평문이 여기에 찍힙니다."></textarea>
     <div class="hint" id="out-hint"></div>
     <div class="tools">
       <button class="btn" type="button" id="copy">복사</button>
@@ -496,7 +521,7 @@
     </details>
   </section>
 </main>
-<footer>Decrypt Tool · MIT License · 오프라인 단일 파일</footer>
+<footer><b>Decrypt Tool</b> · MIT License · 오프라인 단일 파일</footer>
 
 <script>
 /*__CORE__*/
@@ -756,14 +781,17 @@
     if (state.batch) {
       $("out").value = state.batch.map(batchLine).join("\n");
       const ok = state.batch.filter((r) => r && !r.err).length, bad = state.batch.filter((r) => r && r.err).length;
-      $("out-hint").textContent = `일괄 처리 ${ok + bad}건 · 한 줄이 입력 한 줄에 대응합니다. 평문의 줄바꿈은 \\n, 텍스트가 아닌 결과는 hex:로 표시합니다.`;
+      $("out-hint").textContent = `한 줄이 입력 한 줄에 대응합니다. 평문의 줄바꿈은 \\n, 텍스트가 아닌 결과는 hex:로 표시합니다.`;
+      readout(ok, "OK", `${ok + bad}건 중 성공` + (bad ? ` · 실패 ${bad}건` : ""));
       return;
     }
     const r = state.result, out = $("out");
-    if (!r) { out.value = ""; $("out-hint").textContent = ""; return; }
+    out.wrap = state.fmt === "hexdump" ? "off" : "soft";
+    if (!r) { out.value = ""; $("out-hint").textContent = ""; readout(); return; }
     const kind = C.detectFormat(r);
     const zipHint = /^(gzip|zlib)/.test(kind) ? " · '압축 해제'로 풀 수 있습니다" : "";
-    $("out-hint").textContent = `${r.length}바이트 · 형식: ${kind}${zipHint}` + (state.note ? ` · ${state.note}` : "");
+    readout(r.length, "BYTES", kind);
+    $("out-hint").textContent = [zipHint.replace(/^ · /, ""), state.note].filter(Boolean).join(" · ");
     if (state.fmt === "hex") out.value = C.toHex(r);
     else if (state.fmt === "base64") out.value = C.toB64(r);
     else if (state.fmt === "hexdump") out.value = C.hexdump(r.length > 65536 ? r.subarray(0, 65536) : r) + (r.length > 65536 ? "\n… (앞 64KB만 표시)" : "");
@@ -805,6 +833,26 @@
 
   // ---------- 실행
   function status(msg, kind) { const s = $("status"); s.textContent = msg; s.className = "status " + kind; }
+  // 결과 판독값: 큰 카본 숫자 + 단위 + 형식
+  function readout(n, unit, kind) {
+    const on = n !== undefined;
+    $("readout").classList.toggle("on", on);
+    $("rnum").textContent = on ? String(n) : ""; $("runit").textContent = unit || ""; $("rkind").textContent = kind || "";
+  }
+  // 상태 도장: validated(무결성 검증 통과) · decrypted(검증 수단 없음) · void(실패)
+  const STAMPS = { validated: "VALIDATED", decrypted: "DECRYPTED", void: "VOID" };
+  function stamp(kind, label) {
+    const el = $("stamp");
+    el.className = "stamp"; el.textContent = "";
+    if (!kind) { if (!$("rnum").textContent) $("readout").classList.remove("on"); return; }
+    $("readout").classList.add("on");
+    void el.offsetWidth;
+    el.className = `stamp ${kind} press`; el.textContent = label || STAMPS[kind];
+    el.title = { validated: "인증 태그·HMAC 등 무결성 검증을 통과한 결과", decrypted: "복호화는 됐지만 이 방식에는 무결성 검증이 없습니다", void: "복호화 실패" }[kind];
+  }
+  /** 현재 설정에 무결성 검증(인증 태그·HMAC·Key Wrap)이 들어 있는지 */
+  const verifiedSetup = () => state.tab === "token" || (["sym", "hybrid", "password"].includes(state.tab)
+    && (C.isAead(algSel.value, $("mode").value) || (!isStream(algSel.value) && $("mode").value === "kw") || (["sym", "hybrid"].includes(state.tab) && $("usehmac").checked)));
   const val = (id) => $(id).value;
   const dec = (id, label) => C.decode(val(id), val(id + "-enc"), label);
   const showDerived = (label, text) => {
@@ -961,7 +1009,7 @@
       el.append(head, desc, pv, cmd, btn);
       box.appendChild(el);
     });
-    state.result = found[0].plain; render();
+    state.result = found[0].plain; render(); stamp(found[0].verified ? "validated" : "decrypted");
     const close = found.length > 1 && !found[0].verified && found[0].score - found[1].score < 5;
     status(`후보 ${tried}개를 ${ms}ms 동안 시도해 ${found.length}개를 찾았습니다.` + (close ? " 1·2순위 점수 차이가 작으니 미리보기를 비교해 보세요." : "") + " 결과 칸에는 1순위 결과의 앞부분을 표시합니다.", "ok");
   }
@@ -1003,7 +1051,7 @@
       if (state.tab === "auto") { await runAuto(); return; }
       if (state.tab === "token") {
         state.result = await runToken(); render();
-        status(`복호화 성공 · ${state.result.length}바이트`, "ok");
+        status(`복호화 성공 · ${state.result.length}바이트`, "ok"); stamp("validated");
         return;
       }
       const f = await makeDecryptor();
@@ -1017,6 +1065,8 @@
           catch (e) { if (!(e instanceof C.DecryptError)) throw e; results.push({ err: e.message.split(/(?<=\.) /)[0] }); }
         }
         state.result = null; state.batch = results; render();
+        { const nBad = results.filter((r) => r && r.err).length;
+          stamp(nBad ? "void" : verifiedSetup() ? "validated" : "decrypted", nBad ? `VOID ×${nBad}` : undefined); }
         const ok = results.filter((r) => r && !r.err).length, bad = results.filter((r) => r && r.err).length;
         status(`${ok + bad}건 중 ${ok}건 성공` + (bad ? `, ${bad}건 실패 (#ERROR 줄)` : ""), bad ? "err" : "ok");
         return;
@@ -1026,10 +1076,10 @@
       finally { if (f.info) showDerived(result ? "유도된 값 (hex)" : "유도된 값 (hex) · 복호화 실패 시점", describeInfo(f.info)); }
       state.result = result;
       render();
-      status(`복호화 성공 · ${result.length}바이트`, "ok");
+      status(`복호화 성공 · ${result.length}바이트`, "ok"); stamp(verifiedSetup() ? "validated" : "decrypted");
     } catch (e) {
       state.result = null; state.batch = null;
-      render();
+      render(); stamp("void");
       status(e instanceof C.DecryptError ? e.message : `오류: ${e.message}`, "err");
     } finally {
       btn.disabled = false;
@@ -1039,7 +1089,7 @@
   document.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) run(); });
   $("clear").addEventListener("click", () => {
     for (const id of ["key", "iv", "data", "tag", "aad", "enckey", "pem", "pass", "reckey", "pw", "salt", "asec", "asalt", "tkey", "hkey"]) $(id).value = "";
-    state.result = null; state.batch = null; $("auto-results").textContent = ""; render(); status("", ""); updateHints();
+    state.result = null; state.batch = null; $("auto-results").textContent = ""; render(); status("", ""); stamp(); updateHints();
     $("f-reckey").classList.add("hidden");
   });
 
